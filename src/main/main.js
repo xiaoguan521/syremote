@@ -1,10 +1,12 @@
 'use strict';
 
 /**
- * SyRemote shell (Windows first, cross-platform capable).
+ * SyRemote shell (Windows first, portable primary).
  *
- * One install, one tray icon, one window:
- *  - Bundled tailscaled runs as the SyRemoteNet Windows service
+ * One portable exe, one tray icon, one window:
+ *  - Bundled tailscaled runs as a child process in portable mode
+ *    (elevated, for the TUN adapter), or as the SyRemoteNet service
+ *    when the optional NSIS installer was used
  *  - Tailremote host runs in user session (screen capture / input injection)
  *  - Devices are listed from `tailscale status --json` (bundled CLI, dedicated socket)
  *  - Remote desktop sessions open in optimized embedded viewer windows
@@ -29,25 +31,44 @@ const {
   parseEnrollString,
   probeDevice,
   deviceUrls,
+  validateViewerUrl,
 } = require('../core/tailscale');
 const { loadConfig, saveConfig } = require('../core/config');
 const {
   windowsPaths,
   cliSocketArgs,
   tailscaledArgs,
-  buildServiceCreateArgs,
   buildServiceQueryArgs,
-  buildServiceStartArgs,
   parseServiceStatus,
 } = require('../core/service');
 const { HostManager } = require('../core/host');
 
 const isWindows = process.platform === 'win32';
+// Portable is the primary form: electron-builder's portable target sets
+// PORTABLE_EXECUTABLE_DIR to the folder holding the exe the user launched.
+// Data lives in SyRemoteData next to the exe (falls back to LocalAppData
+// when that folder is not writable); never in the temp extraction dir.
+const portableDir = process.env.PORTABLE_EXECUTABLE_DIR || '';
+const isPortable = Boolean(portableDir);
 const programData = process.env.ProgramData || 'C:\\ProgramData';
-const installDir = app.isPackaged
+const resourceDir = app.isPackaged
   ? (process.resourcesPath || path.join(path.dirname(process.execPath), 'resources'))
   : path.join(__dirname, '..', '..');
-const paths = windowsPaths(installDir, programData);
+
+function resolveDataRoot() {
+  if (!isPortable) return { root: programData, options: {} };
+  const candidate = path.join(portableDir, 'SyRemoteData');
+  try {
+    fs.mkdirSync(candidate, { recursive: true });
+    fs.accessSync(candidate, fs.constants.W_OK);
+    return { root: candidate, options: { dataSubdir: '' } };
+  } catch {
+    const local = process.env.LOCALAPPDATA || programData;
+    return { root: path.join(local, 'SyRemoteData'), options: { dataSubdir: '' } };
+  }
+}
+const dataRoot = resolveDataRoot();
+const paths = windowsPaths(resourceDir, dataRoot.root, dataRoot.options);
 const configFile = isWindows
   ? paths.configFile
   : path.join(app.getPath('userData'), 'config.json');
@@ -91,28 +112,54 @@ function isDaemonRunning() {
   return Boolean(daemonChild && !daemonChild.killed && daemonChild.exitCode === null);
 }
 
-function startDaemonDirectly() {
+function logTail(file, lines = 20) {
+  try {
+    return fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(-lines).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+async function startDaemonDirectly() {
   if (isDaemonRunning()) {
-    return { success: true, status: 'RUNNING', mode: 'direct' };
+    return { success: true, status: 'RUNNING', mode: 'portable-daemon' };
   }
   if (!fs.existsSync(paths.tailscaled)) {
     return { success: false, reason: 'tailscaled-not-found' };
   }
-  try {
-    fs.mkdirSync(paths.stateDir, { recursive: true });
-    fs.mkdirSync(path.dirname(paths.logFile), { recursive: true });
-    daemonChild = spawn(paths.tailscaled, tailscaledArgs(paths), {
-      detached: false,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    daemonChild.on('exit', () => {
-      daemonChild = null;
-    });
-    return { success: true, status: 'RUNNING', mode: 'direct', pid: daemonChild.pid };
-  } catch (err) {
-    return { success: false, reason: err.message };
+  fs.mkdirSync(paths.stateDir, { recursive: true });
+  fs.mkdirSync(path.dirname(paths.logFile), { recursive: true });
+  const logFd = fs.openSync(paths.logFile, 'a');
+  daemonChild = spawn(paths.tailscaled, tailscaledArgs(paths), {
+    detached: false,
+    stdio: ['ignore', logFd, logFd],
+    windowsHide: true,
+  });
+  daemonChild.on('exit', () => {
+    daemonChild = null;
+  });
+  // TUN creation needs elevation; a non-elevated daemon exits quickly.
+  // Verify the daemon actually answers before claiming success.
+  for (let i = 0; i < 20; i++) {
+    if (!isDaemonRunning()) break;
+    try {
+      await runCli(['status', '--json'], 3000);
+      return { success: true, status: 'RUNNING', mode: 'portable-daemon', pid: daemonChild.pid };
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
+  const tail = logTail(paths.logFile);
+  if (daemonChild) {
+    try { daemonChild.kill(); } catch { /* ignore */ }
+    daemonChild = null;
+  }
+  return {
+    success: false,
+    reason: 'daemon-did-not-start',
+    hint: '便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log',
+    logTail: tail,
+  };
 }
 
 async function getServiceStatus() {
@@ -123,24 +170,13 @@ async function getServiceStatus() {
 }
 
 async function startService() {
-  if (!isWindows) {
-    return startDaemonDirectly();
-  }
-  const currentStatus = await getServiceStatus();
-  if (currentStatus === 'NOT_INSTALLED') {
-    // Try service creation first (if elevated); otherwise fallback to portable direct daemon
-    await runSc(buildServiceCreateArgs(paths));
-    const startOut = await runSc(buildServiceStartArgs());
-    const newStatus = parseServiceStatus(startOut);
-    if (newStatus === 'RUNNING' || newStatus === 'START_PENDING') {
-      return { success: true, status: newStatus, mode: 'service' };
-    }
-    return startDaemonDirectly();
-  }
-  const out = await runSc(buildServiceStartArgs());
-  const status = parseServiceStatus(out);
-  if (status === 'RUNNING' || status === 'START_PENDING') {
-    return { success: true, status, mode: 'service', raw: out };
+  // Portable primary: the daemon is our child process. The SyRemoteNet
+  // service only exists when the optional NSIS installer registered it;
+  // the shell never creates services (a portable exe lives in a temp
+  // extraction dir, so a service binPath pointing there would break).
+  const serviceStatus = await getServiceStatus();
+  if (serviceStatus === 'RUNNING' || serviceStatus === 'START_PENDING') {
+    return { success: true, status: serviceStatus, mode: 'service' };
   }
   return startDaemonDirectly();
 }
@@ -273,7 +309,7 @@ async function toggleHost(enabled) {
     await ensureServe();
   } else {
     await stopServe();
-    host.stop();
+    host.stop(true);
   }
   return getStatus();
 }
@@ -285,13 +321,14 @@ async function listDevices() {
   }
 
   const peers = res.data.peers || [];
-  const devices = [];
-  for (const peer of peers) {
-    const probe = peer.online
-      ? await probeDevice(peer, fetch, 2000)
-      : { reachable: false, url: null, status: 0, info: null };
-    devices.push({ ...peer, probe });
-  }
+  const devices = await Promise.all(
+    peers.map(async (peer) => {
+      const probe = peer.online
+        ? await probeDevice(peer, fetch, 2000)
+        : { reachable: false, url: null, status: 0, info: null };
+      return { ...peer, probe };
+    }),
+  );
 
   return {
     ok: true,
@@ -303,7 +340,8 @@ async function listDevices() {
   };
 }
 
-function openDevice(url, title = 'SyRemote Remote Desktop') {
+function openDevice(rawUrl, title = 'SyRemote Remote Desktop') {
+  const url = validateViewerUrl(rawUrl);
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -362,7 +400,10 @@ function createWindow() {
 }
 
 function createTray() {
-  tray = new Tray(nativeImage.createEmpty());
+  const trayIconPath = path.join(__dirname, '..', '..', 'assets', 'tray.png');
+  tray = new Tray(
+    fs.existsSync(trayIconPath) ? nativeImage.createFromPath(trayIconPath) : nativeImage.createEmpty(),
+  );
   tray.setToolTip('SyRemote - 组网与远程桌面');
 
   const contextMenu = Menu.buildFromTemplate([
@@ -406,34 +447,24 @@ function createWindowIfNeeded() {
   }
 }
 
-// Certificate bypass for tailnet nodes & Headscale ACME domains
-app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
+function applyAutoStart() {
+  if (!isWindows || !app.isPackaged) return;
   try {
-    const parsed = new URL(url);
-    const host = parsed.hostname;
-    // Allow tailnet MagicDNS names, tailscale IPs, and local dev
-    if (
-      host === '127.0.0.1' ||
-      host === 'localhost' ||
-      host.startsWith('100.') ||
-      host.includes('.ts.net') ||
-      (config.loginServer && host.includes(new URL(config.loginServer).hostname))
-    ) {
-      event.preventDefault();
-      callback(true);
-      return;
-    }
+    app.setLoginItemSettings({
+      openAtLogin: config.autoStart !== false,
+      path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    });
   } catch {
-    // fallback
+    // login item is best-effort
   }
-  callback(false);
-});
+}
 
 app.whenReady().then(() => {
   // IPC Handlers
   ipcMain.handle('syremote:getConfig', () => config);
   ipcMain.handle('syremote:saveConfig', (_event, newCfg) => {
     config = saveConfig(configFile, { ...config, ...(newCfg || {}) });
+    applyAutoStart();
     return config;
   });
   ipcMain.handle('syremote:getStatus', () => getStatus());
@@ -456,6 +487,7 @@ app.whenReady().then(() => {
 
   createWindow();
   createTray();
+  applyAutoStart();
 
   startService().catch(() => {});
 

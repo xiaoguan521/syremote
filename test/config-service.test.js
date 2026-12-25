@@ -83,3 +83,14 @@ test('normalizeConfig handles exitNode, advertiseExitNode, and theme', () => {
   const invalidTheme = normalizeConfig({ theme: 'nonexistent' });
   assert.equal(invalidTheme.theme, 'system');
 });
+
+test('portable paths keep data next to the exe', () => {
+  const paths = windowsPaths(
+    'C:\\Users\\me\\AppData\\Local\\Temp\\syremote\\resources',
+    'D:\\Tools\\SyRemoteData',
+    { dataSubdir: '' },
+  );
+  assert.equal(paths.stateDir, 'D:\\Tools\\SyRemoteData\\state');
+  assert.equal(paths.configFile, 'D:\\Tools\\SyRemoteData\\config.json');
+  assert.ok(paths.tailscaled.endsWith('\\vendor\\tailscale\\tailscaled.exe'));
+});

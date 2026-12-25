@@ -12,6 +12,7 @@
     ],
     "files": [
       "src/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "nsis": {
@@ -28,7 +29,9 @@
       "target": [
         "portable",
         "zip"
-      ]
+      ],
+      "requestedExecutionLevel": "requireAdministrator",
+      "icon": "build/icon.png"
     },
     "zip": {
       "artifactName": "${productName}-${version}-win-x64.${ext}"

@@ -228,6 +228,32 @@ async function probeDevice(peer, fetchImpl = globalThis.fetch, timeoutMs = 2500)
   return { reachable: false, url: urls[0] || null, status: 0, info: null };
 }
 
+/**
+ * Validate a viewer URL before opening it in an embedded window.
+ * Only https MagicDNS-style hostnames on 443/7443 are allowed; anything
+ * else (file:, http:, credentials, arbitrary ports) is rejected so a
+ * compromised renderer cannot turn the viewer into a general browser.
+ */
+function validateViewerUrl(input) {
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error('invalid viewer URL');
+  }
+  if (url.protocol !== 'https:') throw new Error('viewer URL must use https');
+  if (url.username || url.password) throw new Error('viewer URL must not carry credentials');
+  if (url.port && url.port !== '443' && url.port !== '7443') {
+    throw new Error('viewer URL port must be 443 or 7443');
+  }
+  const host = url.hostname;
+  if (!host.includes('.') || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(host)) {
+    throw new Error('viewer URL host must be a MagicDNS name');
+  }
+  url.hash = '';
+  return url.toString();
+}
+
 module.exports = {
   HOST_LOCAL_PORT,
   SERVE_PORTS,
@@ -247,4 +273,5 @@ module.exports = {
   buildLogoutArgs,
   parseEnrollString,
   probeDevice,
+  validateViewerUrl,
 };

@@ -127,20 +127,34 @@ function createDeviceCard(device, currentExitNode) {
   if (device.ipv4) {
     const ipRow = document.createElement('div');
     ipRow.className = 'device-info-item';
-    ipRow.innerHTML = `<span>IP</span><strong class="code-val">${device.ipv4}</strong>`;
+    const ipLabel = document.createElement('span');
+    ipLabel.textContent = 'IP';
+    const ipVal = document.createElement('strong');
+    ipVal.className = 'code-val';
+    ipVal.textContent = device.ipv4;
+    ipRow.append(ipLabel, ipVal);
     infoList.appendChild(ipRow);
   }
 
   if (device.dnsName) {
     const dnsRow = document.createElement('div');
     dnsRow.className = 'device-info-item';
-    dnsRow.innerHTML = `<span>域名</span><span>${device.dnsName}</span>`;
+    const dnsLabel = document.createElement('span');
+    dnsLabel.textContent = '域名';
+    const dnsVal = document.createElement('span');
+    dnsVal.textContent = device.dnsName;
+    dnsRow.append(dnsLabel, dnsVal);
     infoList.appendChild(dnsRow);
   }
 
   const remoteRow = document.createElement('div');
   remoteRow.className = 'device-info-item';
-  remoteRow.innerHTML = `<span>远程服务</span><span style="color:${reachable ? 'var(--success)' : 'var(--text-muted)'}">${reachable ? '已就绪 (可控制)' : '未检测到'}</span>`;
+  const remoteLabel = document.createElement('span');
+  remoteLabel.textContent = '远程服务';
+  const remoteVal = document.createElement('span');
+  remoteVal.style.color = reachable ? 'var(--success)' : 'var(--text-muted)';
+  remoteVal.textContent = reachable ? '已就绪 (可控制)' : '未检测到';
+  remoteRow.append(remoteLabel, remoteVal);
   infoList.appendChild(remoteRow);
 
   card.appendChild(infoList);
@@ -216,13 +230,13 @@ function renderDevices() {
         <div class="empty-state">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom:12px;opacity:0.4"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
           <h3>暂无其他设备</h3>
-          <p class="muted">在另一台电脑上安装 SyRemote 并加入同一个网络，即可在此处一键发起远程控制。</p>
+          <p class="muted">在另一台电脑上运行 SyRemote 并加入同一个网络，即可在此处一键发起远程控制。</p>
         </div>
       `;
     } else {
       container.innerHTML = `
         <div class="empty-state">
-          <p class="muted">没有匹配 "${searchFilter}" 的设备。</p>
+          <p class="muted">没有匹配的设备。</p>
         </div>
       `;
     }

@@ -85,6 +85,29 @@ function copyDirRecursive(src, dest) {
   }
 }
 
+async function downloadVerified(url, destPath, sha256) {
+  if (fs.existsSync(destPath) && fs.statSync(destPath).size > 0) {
+    try {
+      verifySha256(destPath, sha256);
+      return;
+    } catch {
+      console.log(`Cached ${path.basename(destPath)} failed verification, re-downloading...`);
+      fs.rmSync(destPath, { force: true });
+    }
+  }
+  await downloadFile(url, destPath);
+  verifySha256(destPath, sha256);
+}
+
+function tryRun(cmd, args, options = {}) {
+  try {
+    const res = spawnSync(cmd, args, { stdio: 'inherit', ...options });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   fs.mkdirSync(TS_DEST, { recursive: true });
   fs.mkdirSync(TR_DEST, { recursive: true });
@@ -94,46 +117,50 @@ async function main() {
 
   // 1. Tailscale
   const tsMsiPath = path.join(tempDir, `tailscale-${TAILSCALE_VERSION}.msi`);
-  if (!fs.existsSync(tsMsiPath) || fs.statSync(tsMsiPath).size === 0) {
-    await downloadFile(TAILSCALE_URL, tsMsiPath);
-  }
-  verifySha256(tsMsiPath, TAILSCALE_SHA256);
+  await downloadVerified(TAILSCALE_URL, tsMsiPath, TAILSCALE_SHA256);
 
   const tsExtractDir = path.join(tempDir, `ts-extract-${TAILSCALE_VERSION}`);
   fs.rmSync(tsExtractDir, { recursive: true, force: true });
   fs.mkdirSync(tsExtractDir, { recursive: true });
 
   console.log('Extracting Tailscale MSI...');
-  let tsExtracted = false;
+  const findTsBinaries = () => ({
+    tailscaled: findFileRecursive(tsExtractDir, 'tailscaled.exe'),
+    cli: findFileRecursive(tsExtractDir, 'tailscale.exe'),
+    wintun: findFileRecursive(tsExtractDir, 'wintun.dll'),
+  });
+  const tsComplete = () => {
+    const found = findTsBinaries();
+    return Boolean(found.tailscaled && found.cli && found.wintun);
+  };
+  const resetExtractDir = () => {
+    fs.rmSync(tsExtractDir, { recursive: true, force: true });
+    fs.mkdirSync(tsExtractDir, { recursive: true });
+  };
 
-  // Try msiextract (Linux msitools)
-  const msiextract = spawnSync('msiextract', ['--version'], { stdio: 'ignore' });
-  if (msiextract.status === 0) {
-    execFileSync('msiextract', [tsMsiPath], { cwd: tsExtractDir, stdio: 'inherit' });
-    tsExtracted = true;
+  // Windows first: administrative install extracts real file names.
+  // 7z alone mangles MSI internal names and cannot find the binaries.
+  const extractAttempts = [];
+  if (process.platform === 'win32') {
+    extractAttempts.push(['msiexec.exe', ['/a', tsMsiPath, '/qn', `TARGETDIR=${tsExtractDir}`]]);
+    extractAttempts.push(['7z', ['x', '-y', `-o${tsExtractDir}`, tsMsiPath]]);
   } else {
-    // Try 7z
-    const p7z = spawnSync('7z', ['--help'], { stdio: 'ignore' });
-    if (p7z.status === 0) {
-      execFileSync('7z', ['x', '-y', `-o${tsExtractDir}`, tsMsiPath], { stdio: 'inherit' });
-      tsExtracted = true;
-    } else if (process.platform === 'win32') {
-      execFileSync('msiexec.exe', ['/a', tsMsiPath, '/qn', `TARGETDIR=${tsExtractDir}`], { stdio: 'inherit' });
-      tsExtracted = true;
-    }
+    extractAttempts.push(['msiextract', [tsMsiPath]]);
+    extractAttempts.push(['7z', ['x', '-y', `-o${tsExtractDir}`, tsMsiPath]]);
+  }
+  for (const [cmd, args] of extractAttempts) {
+    resetExtractDir();
+    const ok = cmd === 'msiextract'
+      ? tryRun(cmd, args, { cwd: tsExtractDir })
+      : tryRun(cmd, args);
+    if (ok && tsComplete()) break;
+    console.log(`MSI extraction via ${cmd} did not yield binaries, trying next method...`);
+  }
+  if (!tsComplete()) {
+    throw new Error('Could not extract Tailscale binaries from MSI with any method');
   }
 
-  if (!tsExtracted) {
-    throw new Error('No supported MSI extractor found (tried msiextract, 7z, msiexec.exe)');
-  }
-
-  const tailscaledPath = findFileRecursive(tsExtractDir, 'tailscaled.exe') || findFileRecursive(tsExtractDir, 'Service');
-  const tailscaleCliPath = findFileRecursive(tsExtractDir, 'tailscale.exe') || findFileRecursive(tsExtractDir, 'ClientCmd');
-  const wintunPath = findFileRecursive(tsExtractDir, 'wintun.dll') || findFileRecursive(tsExtractDir, 'WinTunApiLib');
-
-  if (!tailscaledPath || !tailscaleCliPath || !wintunPath) {
-    throw new Error('Could not find all required Tailscale binaries in extracted MSI');
-  }
+  const { tailscaled: tailscaledPath, cli: tailscaleCliPath, wintun: wintunPath } = findTsBinaries();
 
   fs.copyFileSync(tailscaledPath, path.join(TS_DEST, 'tailscaled.exe'));
   fs.copyFileSync(tailscaleCliPath, path.join(TS_DEST, 'tailscale.exe'));
@@ -142,22 +169,32 @@ async function main() {
 
   // 2. TailRemote
   const trZipPath = path.join(tempDir, `TailRemote-${TAILREMOTE_VERSION}.zip`);
-  if (!fs.existsSync(trZipPath) || fs.statSync(trZipPath).size === 0) {
-    await downloadFile(TAILREMOTE_URL, trZipPath);
-  }
-  verifySha256(trZipPath, TAILREMOTE_SHA256);
+  await downloadVerified(TAILREMOTE_URL, trZipPath, TAILREMOTE_SHA256);
 
   const trExtractDir = path.join(tempDir, `tr-extract-${TAILREMOTE_VERSION}`);
   fs.rmSync(trExtractDir, { recursive: true, force: true });
   fs.mkdirSync(trExtractDir, { recursive: true });
 
   console.log('Extracting TailRemote zip...');
-  const unzip = spawnSync('unzip', ['-v'], { stdio: 'ignore' });
-  if (unzip.status === 0) {
-    execFileSync('unzip', ['-q', '-o', trZipPath, '-d', trExtractDir], { stdio: 'inherit' });
-  } else {
-    execFileSync('7z', ['x', '-y', `-o${trExtractDir}`, trZipPath], { stdio: 'inherit' });
+  const zipAttempts = process.platform === 'win32'
+    ? [
+        ['powershell.exe', ['-NoProfile', '-Command',
+          `Expand-Archive -LiteralPath '${trZipPath}' -DestinationPath '${trExtractDir}' -Force`]],
+        ['7z', ['x', '-y', `-o${trExtractDir}`, trZipPath]],
+      ]
+    : [
+        ['unzip', ['-q', '-o', trZipPath, '-d', trExtractDir]],
+        ['7z', ['x', '-y', `-o${trExtractDir}`, trZipPath]],
+      ];
+  let zipOk = false;
+  for (const [cmd, args] of zipAttempts) {
+    if (tryRun(cmd, args) && findFileRecursive(trExtractDir, 'TailRemote.exe')) {
+      zipOk = true;
+      break;
+    }
+    console.log(`Zip extraction via ${cmd} failed, trying next method...`);
   }
+  if (!zipOk) throw new Error('Could not extract TailRemote zip with any method');
 
   const trSubDir = path.join(trExtractDir, 'TailRemote');
   const trSrcDir = fs.existsSync(trSubDir) ? trSubDir : trExtractDir;

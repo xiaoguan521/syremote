@@ -16,6 +16,7 @@ class HostManager {
     this.hostExe = hostExe;
     this.spawnImpl = spawnImpl;
     this.child = null;
+    this.startedByUs = false;
   }
 
   get running() {
@@ -36,6 +37,7 @@ class HostManager {
         windowsHide: true,
       });
 
+      this.startedByUs = true;
       this.child.on('exit', () => {
         this.child = null;
       });
@@ -46,7 +48,10 @@ class HostManager {
     }
   }
 
-  stop() {
+  stop(force = false) {
+    // Do not kill a host started outside SyRemote (e.g. official app)
+    // unless the user explicitly toggles the host off in SyRemote.
+    if (!force && !this.startedByUs) return { stopped: false, reason: 'not-started-by-us' };
     let stoppedAny = false;
     if (this.child) {
       this.child.kill();
@@ -68,6 +73,7 @@ class HostManager {
       }
     }
 
+    this.startedByUs = false;
     return { stopped: stoppedAny };
   }
 

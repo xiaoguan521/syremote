@@ -160,3 +160,15 @@ test('parseNode extracts IPv4, IPv6 and direct connection indicators', () => {
   assert.equal(mini.ipv6, '');
   assert.equal(status.self.ipv4, '100.64.0.3');
 });
+
+const { validateViewerUrl } = require('../src/core/tailscale');
+
+test('validateViewerUrl only allows https MagicDNS on 443/7443', () => {
+  assert.equal(validateViewerUrl('https://mini.tail.example.com'), 'https://mini.tail.example.com/');
+  assert.equal(validateViewerUrl('https://mini.tail.example.com:7443'), 'https://mini.tail.example.com:7443/');
+  assert.throws(() => validateViewerUrl('http://mini.tail.example.com'), /https/);
+  assert.throws(() => validateViewerUrl('file:///C:/Windows/win.ini'), /https/);
+  assert.throws(() => validateViewerUrl('https://mini.tail.example.com:8443'), /port/);
+  assert.throws(() => validateViewerUrl('https://user:pass@mini.tail.example.com'), /credentials/);
+  assert.throws(() => validateViewerUrl('https://localhost'), /MagicDNS/);
+});

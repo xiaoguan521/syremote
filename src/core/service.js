@@ -14,17 +14,22 @@
 const SERVICE_NAME = 'SyRemoteNet';
 const SOCKET_PIPE = '\\\\.\\pipe\\SyRemote\\tailscaled';
 
-function windowsPaths(installDir, programData) {
-  const base = installDir.replace(/[\\/]+$/, '');
-  const data = programData.replace(/[\\/]+$/, '');
+function windowsPaths(resourceDir, dataRoot, options = {}) {
+  const base = resourceDir.replace(/[\\/]+$/, '');
+  const root = dataRoot.replace(/[\\/]+$/, '');
+  // Installer mode keeps data under %ProgramData%\SyRemote; portable mode
+  // passes the SyRemoteData directory next to the exe with dataSubdir ''.
+  const subdir = options.dataSubdir === undefined ? 'SyRemote' : options.dataSubdir;
+  const data = subdir ? `${root}\\${subdir}` : root;
   return {
     tailscaled: `${base}\\vendor\\tailscale\\tailscaled.exe`,
     tailscaleCli: `${base}\\vendor\\tailscale\\tailscale.exe`,
     wintun: `${base}\\vendor\\tailscale\\wintun.dll`,
     hostExe: `${base}\\vendor\\tailremote\\TailRemote.exe`,
-    stateDir: `${data}\\SyRemote\\state`,
-    configFile: `${data}\\SyRemote\\config.json`,
-    logFile: `${data}\\SyRemote\\logs\\tailscaled.log`,
+    dataDir: data,
+    stateDir: `${data}\\state`,
+    configFile: `${data}\\config.json`,
+    logFile: `${data}\\logs\\tailscaled.log`,
   };
 }
 
