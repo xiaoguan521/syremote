@@ -127,9 +127,9 @@ async function main() {
     throw new Error('No supported MSI extractor found (tried msiextract, 7z, msiexec.exe)');
   }
 
-  const tailscaledPath = findFileRecursive(tsExtractDir, 'tailscaled.exe');
-  const tailscaleCliPath = findFileRecursive(tsExtractDir, 'tailscale.exe');
-  const wintunPath = findFileRecursive(tsExtractDir, 'wintun.dll');
+  const tailscaledPath = findFileRecursive(tsExtractDir, 'tailscaled.exe') || findFileRecursive(tsExtractDir, 'Service');
+  const tailscaleCliPath = findFileRecursive(tsExtractDir, 'tailscale.exe') || findFileRecursive(tsExtractDir, 'ClientCmd');
+  const wintunPath = findFileRecursive(tsExtractDir, 'wintun.dll') || findFileRecursive(tsExtractDir, 'WinTunApiLib');
 
   if (!tailscaledPath || !tailscaleCliPath || !wintunPath) {
     throw new Error('Could not find all required Tailscale binaries in extracted MSI');

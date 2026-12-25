@@ -56,8 +56,19 @@ if (Get-Command '7z' -ErrorAction SilentlyContinue) {
 }
 
 $foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'tailscaled.exe' -Recurse | Select-Object -First 1
+if (-not $foundTailscaled) {
+    $foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'Service' -Recurse | Select-Object -First 1
+}
+
 $foundTailscale  = Get-ChildItem -Path $tsExtract -Filter 'tailscale.exe' -Recurse | Select-Object -First 1
+if (-not $foundTailscale) {
+    $foundTailscale = Get-ChildItem -Path $tsExtract -Filter 'ClientCmd' -Recurse | Select-Object -First 1
+}
+
 $foundWintun     = Get-ChildItem -Path $tsExtract -Filter 'wintun.dll' -Recurse | Select-Object -First 1
+if (-not $foundWintun) {
+    $foundWintun = Get-ChildItem -Path $tsExtract -Filter 'WinTunApiLib' -Recurse | Select-Object -First 1
+}
 
 if (-not $foundTailscaled -or -not $foundTailscale -or -not $foundWintun) {
     throw "Failed to locate tailscaled.exe, tailscale.exe, or wintun.dll in extracted MSI."
