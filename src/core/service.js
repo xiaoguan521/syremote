@@ -54,6 +54,17 @@ function buildServiceStopArgs() {
   return ['stop', SERVICE_NAME];
 }
 
+function buildServiceQueryArgs() {
+  return ['query', SERVICE_NAME];
+}
+
+function parseServiceStatus(output) {
+  if (!output || typeof output !== 'string') return 'UNKNOWN';
+  if (/FAILED\s+1060|does not exist/i.test(output)) return 'NOT_INSTALLED';
+  const match = output.match(/STATE\s*:\s*\d+\s+([A-Z_]+)/i);
+  return match ? match[1].toUpperCase() : 'UNKNOWN';
+}
+
 /** CLI prefix that targets the bundled daemon instead of the official one. */
 function cliSocketArgs() {
   return [`--socket=${SOCKET_PIPE}`];
@@ -68,5 +79,7 @@ module.exports = {
   buildServiceDeleteArgs,
   buildServiceStartArgs,
   buildServiceStopArgs,
+  buildServiceQueryArgs,
+  parseServiceStatus,
   cliSocketArgs,
 };

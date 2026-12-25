@@ -43,3 +43,43 @@ test('windows service uses its own state dir and socket', () => {
   assert.ok(binPath.includes('--tun=SyRemote'));
   assert.deepEqual(cliSocketArgs(), ['--socket=\\\\.\\pipe\\SyRemote\\tailscaled']);
 });
+
+test('service query and status parsing work correctly', () => {
+  const { buildServiceQueryArgs, parseServiceStatus, buildServiceStartArgs, buildServiceStopArgs } = require('../src/core/service');
+  assert.deepEqual(buildServiceQueryArgs(), ['query', 'SyRemoteNet']);
+  assert.deepEqual(buildServiceStartArgs(), ['start', 'SyRemoteNet']);
+  assert.deepEqual(buildServiceStopArgs(), ['stop', 'SyRemoteNet']);
+
+  const runningOutput = `
+SERVICE_NAME: SyRemoteNet
+        TYPE               : 10  WIN32_OWN_PROCESS
+        STATE              : 4  RUNNING
+  `;
+  assert.equal(parseServiceStatus(runningOutput), 'RUNNING');
+
+  const stoppedOutput = `
+SERVICE_NAME: SyRemoteNet
+        STATE              : 1  STOPPED
+  `;
+  assert.equal(parseServiceStatus(stoppedOutput), 'STOPPED');
+
+  const notFoundOutput = '[SC] EnumQueryServicesStatus:OpenService FAILED 1060: The specified service does not exist';
+  assert.equal(parseServiceStatus(notFoundOutput), 'NOT_INSTALLED');
+  assert.equal(parseServiceStatus(''), 'UNKNOWN');
+});
+
+test('normalizeConfig handles exitNode, advertiseExitNode, and theme', () => {
+  const cfg = normalizeConfig({
+    exitNode: '100.64.0.5',
+    advertiseExitNode: true,
+    autoStart: false,
+    theme: 'dark',
+  });
+  assert.equal(cfg.exitNode, '100.64.0.5');
+  assert.equal(cfg.advertiseExitNode, true);
+  assert.equal(cfg.autoStart, false);
+  assert.equal(cfg.theme, 'dark');
+
+  const invalidTheme = normalizeConfig({ theme: 'nonexistent' });
+  assert.equal(invalidTheme.theme, 'system');
+});

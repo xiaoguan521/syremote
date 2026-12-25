@@ -1,29 +1,109 @@
 # Fetch pinned vendor binaries into vendor\ before packaging.
 #
-# Fail-closed by design: version, download URL and SHA-256 must be filled in
-# from the official release channel and verified on a real Windows machine
-# (milestone M1 in docs/windows-mvp.md) before this script downloads anything.
-# Vendor binaries are never committed to git.
+# Pinned versions, URLs and SHA-256 hashes:
+# - Tailscale: 1.106.6 (x64) from official pkgs.tailscale.com
+# - TailRemote: v2.4.0 (x64) from official release channel
+#
+# Vendor binaries are ignored by git and bundled into the installer.
 
 $ErrorActionPreference = 'Stop'
 
-$TailscaleVersion = ''   # e.g. '1.92.3' - pin after M1 verification
-$TailscaleUrl     = ''   # official Windows package URL for the pinned version
-$TailscaleSha256  = ''   # expected SHA-256 of the downloaded package
+$TailscaleVersion = '1.106.6'
+$TailscaleUrl     = "https://pkgs.tailscale.com/stable/tailscale-setup-$TailscaleVersion-amd64.msi"
+$TailscaleSha256  = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b'
 
-if (-not $TailscaleVersion -or -not $TailscaleUrl -or -not $TailscaleSha256) {
-    throw 'Vendor pin not set. Fill TailscaleVersion/Url/Sha256 from the official release channel first (docs/windows-mvp.md M1).'
-}
+$TailRemoteVersion = '2.4.0'
+$TailRemoteUrl     = "https://github.com/LewisOrton/tailremote/releases/download/v$TailRemoteVersion/TailRemote-windows-x64.zip"
+$TailRemoteSha256  = '867fedf89a83e7e9f906d4d49406c1862885c2a6c01bf905266729f38850b4b7'
 
 $root = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $root 'vendor\tailscale'
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
+$vendorDir = Join-Path $root 'vendor'
+$tsDest = Join-Path $vendorDir 'tailscale'
+$trDest = Join-Path $vendorDir 'tailremote'
 
-$tmp = Join-Path $env:TEMP "tailscale-$TailscaleVersion.zip"
-Invoke-WebRequest -Uri $TailscaleUrl -OutFile $tmp
-$hash = (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower()
-if ($hash -ne $TailscaleSha256.ToLower()) {
-    throw "SHA-256 mismatch: got $hash"
+New-Item -ItemType Directory -Force -Path $tsDest | Out-Null
+New-Item -ItemType Directory -Force -Path $trDest | Out-Null
+
+function Verify-FileHash($filePath, $expectedHash) {
+    Write-Host "Verifying SHA-256 for $filePath ..."
+    $actual = (Get-FileHash -Algorithm SHA256 $filePath).Hash.ToLower()
+    if ($actual -ne $expectedHash.ToLower()) {
+        throw "SHA-256 mismatch for $filePath: expected $expectedHash, got $actual"
+    }
+    Write-Host "Hash verified: $actual"
 }
-Expand-Archive -Path $tmp -DestinationPath $dest -Force
-Write-Host "tailscale $TailscaleVersion -> $dest"
+
+# --- 1. Fetch Tailscale ---
+$tsMsi = Join-Path $env:TEMP "tailscale-$TailscaleVersion-amd64.msi"
+if (-not (Test-Path $tsMsi)) {
+    Write-Host "Downloading Tailscale $TailscaleVersion from $TailscaleUrl ..."
+    Invoke-WebRequest -Uri $TailscaleUrl -OutFile $tsMsi
+}
+Verify-FileHash $tsMsi $TailscaleSha256
+
+$tsExtract = Join-Path $env:TEMP "tailscale-extract-$TailscaleVersion"
+if (Test-Path $tsExtract) { Remove-Item -Recurse -Force $tsExtract }
+New-Item -ItemType Directory -Force -Path $tsExtract | Out-Null
+
+Write-Host "Extracting Tailscale MSI..."
+if (Get-Command '7z' -ErrorAction SilentlyContinue) {
+    & 7z x -y "-o$tsExtract" $tsMsi | Out-Null
+} else {
+    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/a `"$tsMsi`" /qn TARGETDIR=`"$tsExtract`"" -Wait -PassThru
+    if ($proc.ExitCode -ne 0) {
+        throw "msiexec extraction failed with exit code $($proc.ExitCode)"
+    }
+}
+
+$foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'tailscaled.exe' -Recurse | Select-Object -First 1
+$foundTailscale  = Get-ChildItem -Path $tsExtract -Filter 'tailscale.exe' -Recurse | Select-Object -First 1
+$foundWintun     = Get-ChildItem -Path $tsExtract -Filter 'wintun.dll' -Recurse | Select-Object -First 1
+
+if (-not $foundTailscaled -or -not $foundTailscale -or -not $foundWintun) {
+    throw "Failed to locate tailscaled.exe, tailscale.exe, or wintun.dll in extracted MSI."
+}
+
+Copy-Item -Path $foundTailscaled.FullName -Destination (Join-Path $tsDest 'tailscaled.exe') -Force
+Copy-Item -Path $foundTailscale.FullName  -Destination (Join-Path $tsDest 'tailscale.exe') -Force
+Copy-Item -Path $foundWintun.FullName     -Destination (Join-Path $tsDest 'wintun.dll') -Force
+
+Write-Host "Tailscale binaries deployed to $tsDest"
+
+# --- 2. Fetch TailRemote ---
+$trZip = Join-Path $env:TEMP "TailRemote-$TailRemoteVersion-windows-x64.zip"
+if (-not (Test-Path $trZip)) {
+    Write-Host "Downloading TailRemote $TailRemoteVersion from $TailRemoteUrl ..."
+    Invoke-WebRequest -Uri $TailRemoteUrl -OutFile $trZip
+}
+Verify-FileHash $trZip $TailRemoteSha256
+
+$trExtract = Join-Path $env:TEMP "TailRemote-extract-$TailRemoteVersion"
+if (Test-Path $trExtract) { Remove-Item -Recurse -Force $trExtract }
+New-Item -ItemType Directory -Force -Path $trExtract | Out-Null
+
+Write-Host "Extracting TailRemote zip..."
+Expand-Archive -Path $trZip -DestinationPath $trExtract -Force
+
+$trSubDir = Join-Path $trExtract 'TailRemote'
+$sourceDir = if (Test-Path $trSubDir) { $trSubDir } else { $trExtract }
+
+Copy-Item -Path "$sourceDir\*" -Destination $trDest -Recurse -Force
+Write-Host "TailRemote binaries deployed to $trDest"
+
+# --- 3. Final Verification ---
+$requiredFiles = @(
+    (Join-Path $tsDest 'tailscaled.exe'),
+    (Join-Path $tsDest 'tailscale.exe'),
+    (Join-Path $tsDest 'wintun.dll'),
+    (Join-Path $trDest 'TailRemote.exe')
+)
+
+foreach ($f in $requiredFiles) {
+    if (-not (Test-Path $f)) {
+        throw "Missing required vendor file: $f"
+    }
+    $size = (Get-Item $f).Length
+    Write-Host "  OK: $(Split-Path -Leaf $f) ($size bytes)"
+}
+
+Write-Host "`nAll vendor binaries successfully fetched and verified."

@@ -19,6 +19,10 @@ function trimDnsName(name) {
 function parseNode(node) {
   if (!node || typeof node !== 'object') return null;
   const dnsName = trimDnsName(node.DNSName);
+  const ips = Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs.slice() : [];
+  const ipv4 = ips.find((ip) => ip.includes('.')) || '';
+  const ipv6 = ips.find((ip) => ip.includes(':')) || '';
+  const isDirect = !node.Relay && Boolean(node.CurAddr);
   return {
     id: node.ID || '',
     hostName: node.HostName || dnsName.split('.')[0] || '',
@@ -26,9 +30,12 @@ function parseNode(node) {
     os: node.OS || '',
     online: node.Online === true,
     active: node.Active === true,
-    ips: Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs.slice() : [],
+    ips,
+    ipv4,
+    ipv6,
     relay: node.Relay || '',
     curAddr: node.CurAddr || '',
+    isDirect,
     lastSeen: node.LastSeen || '',
     exitNodeOption: node.ExitNodeOption === true,
     exitNode: node.ExitNode === true,
@@ -116,12 +123,87 @@ function buildServeOffArgs(port) {
   return ['serve', `--https=${port}`, 'off'];
 }
 
+/** `tailscale set --exit-node=<node>` argument builder. */
+function buildSetExitNodeArgs(nodeOrIp, allowLanAccess = true) {
+  if (!nodeOrIp || typeof nodeOrIp !== 'string') {
+    throw new Error('exit-node target must be a non-empty string');
+  }
+  const args = ['set', `--exit-node=${nodeOrIp.trim()}`];
+  if (allowLanAccess) args.push('--exit-node-allow-lan-access=true');
+  return args;
+}
+
+/** Clear active exit node. */
+function buildClearExitNodeArgs() {
+  return ['set', '--exit-node='];
+}
+
+/** Toggle advertising本机 as an exit node. */
+function buildAdvertiseExitNodeArgs(enabled = true) {
+  return ['set', enabled ? '--advertise-exit-node=true' : '--advertise-exit-node=false'];
+}
+
+/** Disconnect from tailnet. */
+function buildDownArgs() {
+  return ['down'];
+}
+
+/** Logout / clear credentials from tailnet. */
+function buildLogoutArgs() {
+  return ['logout'];
+}
+
+/**
+ * Parse an enrollment input string, supporting:
+ * - Direct preauth key string: "tskey-auth-..." or "hskey-auth-..."
+ * - Invite URL with search params: "https://hs.example.com?key=..."
+ * - JSON config string
+ */
+function parseEnrollString(input) {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      return {
+        loginServer: typeof obj.loginServer === 'string' ? obj.loginServer.trim() : '',
+        authKey: typeof obj.authKey === 'string' ? obj.authKey.trim() : (typeof obj.auth_key === 'string' ? obj.auth_key.trim() : ''),
+        hostname: typeof obj.hostname === 'string' ? obj.hostname.trim() : '',
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const keyFromParam = url.searchParams.get('key') || url.searchParams.get('authkey') || url.searchParams.get('auth_key');
+      return {
+        loginServer: url.origin,
+        authKey: keyFromParam || '',
+        hostname: url.searchParams.get('hostname') || '',
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    loginServer: '',
+    authKey: trimmed,
+    hostname: '',
+  };
+}
+
 /**
  * Probe a peer for a running tailremote host via /api/device.
  * Tries 443 first, then 7443, so mixed SyRemote/official fleets still
  * discover each other. fetchImpl is injected for tests.
  */
-async function probeDevice(peer, fetchImpl, timeoutMs = 2500) {
+async function probeDevice(peer, fetchImpl = globalThis.fetch, timeoutMs = 2500) {
   const urls = deviceUrls(peer);
   for (const base of urls) {
     const controller = new AbortController();
@@ -150,6 +232,7 @@ module.exports = {
   HOST_LOCAL_PORT,
   SERVE_PORTS,
   trimDnsName,
+  parseNode,
   parseStatus,
   deviceUrls,
   validateEnrollOptions,
@@ -157,5 +240,11 @@ module.exports = {
   redactArgs,
   buildServeArgs,
   buildServeOffArgs,
+  buildSetExitNodeArgs,
+  buildClearExitNodeArgs,
+  buildAdvertiseExitNodeArgs,
+  buildDownArgs,
+  buildLogoutArgs,
+  parseEnrollString,
   probeDevice,
 };

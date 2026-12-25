@@ -2,38 +2,250 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
-  <title>SyRemote</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>SyRemote — 组网与远程桌面</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header>
-    <h1>SyRemote</h1>
-    <p id="self-status" class="muted">正在读取网络状态…</p>
-  </header>
+  <div class="app-layout">
+    <!-- Top Header Bar -->
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="brand-logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="20" height="14" x="2" y="3" rx="2"/>
+            <line x1="8" x2="16" y1="21" y2="21"/>
+            <line x1="12" x2="12" y1="17" y2="21"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>SyRemote</h1>
+          <div class="status-summary" id="header-status">
+            <span class="status-dot dot-gray" id="header-dot"></span>
+            <span id="header-status-text">正在检查网络...</span>
+          </div>
+        </div>
+      </div>
 
-  <section id="enroll" class="card">
-    <h2>加入网络</h2>
-    <label>控制服务器（Headscale 地址，留空为官方）
-      <input id="login-server" type="url" placeholder="https://hs.example.com" />
-    </label>
-    <label>预授权 Key（只用一次，不保存）
-      <input id="auth-key" type="password" autocomplete="off" placeholder="hskey-auth-…" />
-    </label>
-    <label>本机名称
-      <input id="hostname" type="text" placeholder="e490" />
-    </label>
-    <button id="enroll-btn">加入并开启远程</button>
-    <p id="enroll-msg" class="muted"></p>
-  </section>
+      <nav class="nav-tabs" role="tablist" aria-label="应用导航">
+        <button class="nav-tab active" data-tab="tab-devices" role="tab" aria-selected="true" aria-controls="tab-devices">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          设备列表
+          <span class="badge" id="online-count">0</span>
+        </button>
+        <button class="nav-tab" data-tab="tab-local" role="tab" aria-selected="false" aria-controls="tab-local">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+          本机状态
+        </button>
+        <button class="nav-tab" data-tab="tab-network" role="tab" aria-selected="false" aria-controls="tab-network">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" x2="22" y1="12" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          入网与设置
+        </button>
+      </nav>
 
-  <section class="card">
-    <div class="row">
-      <h2>我的设备</h2>
-      <button id="refresh-btn" class="ghost">刷新</button>
-    </div>
-    <div id="devices" class="devices"></div>
-  </section>
+      <div class="header-actions">
+        <button id="refresh-btn" class="icon-btn" title="立即刷新 (Ctrl+R)" aria-label="立即刷新">
+          <svg id="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Container -->
+    <main class="app-main">
+      <!-- Service Alert Banner (when service stopped) -->
+      <aside id="service-alert" class="alert-banner alert-warning hidden" role="alert">
+        <div class="alert-content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span id="service-alert-msg">内置网络守护进程服务未启动</span>
+        </div>
+        <button id="btn-start-service" class="btn btn-sm btn-outline">启动网络服务</button>
+      </aside>
+
+      <!-- TAB 1: Devices List -->
+      <section id="tab-devices" class="tab-panel active" role="tabpanel">
+        <div class="panel-header">
+          <div class="search-box">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
+            <input type="text" id="device-search" placeholder="搜索设备名称、IP、系统..." aria-label="搜索设备" />
+          </div>
+          <div class="filter-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="filter-online-only" /> 仅看在线
+            </label>
+          </div>
+        </div>
+
+        <div id="devices-container" class="devices-grid">
+          <div class="loading-state">
+            <div class="spinner"></div>
+            <p>正在扫描网络中的设备与远程桌面服务...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Local Node & Host Management -->
+      <section id="tab-local" class="tab-panel" role="tabpanel">
+        <div class="cards-grid">
+          <!-- Card: My Identity -->
+          <article class="card">
+            <div class="card-header">
+              <h2>本机标识与网络地址</h2>
+              <span class="badge" id="my-backend-badge">已连接</span>
+            </div>
+            <div class="card-body">
+              <div class="info-row">
+                <span class="info-label">计算机名称</span>
+                <span class="info-val" id="my-hostname">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Tailscale IPv4</span>
+                <span class="info-val code-val" id="my-ipv4">-</span>
+                <button class="btn-copy" id="btn-copy-ip" title="复制 IP" aria-label="复制 IP">复制</button>
+              </div>
+              <div class="info-row">
+                <span class="info-label">MagicDNS 域名</span>
+                <span class="info-val code-val" id="my-dns">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">当前控制服务器</span>
+                <span class="info-val" id="my-login-server">-</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Remote Desktop Host -->
+          <article class="card">
+            <div class="card-header">
+              <h2>本机远程被控服务 (TailRemote Host)</h2>
+              <span class="status-pill pill-green" id="my-host-pill">运行中</span>
+            </div>
+            <div class="card-body">
+              <p class="muted">开启后，其他已入网设备可直接远程控制本机桌面，无需开端口映射或配置公网 IP。</p>
+              
+              <div class="setting-toggle-row">
+                <div>
+                  <strong>允许其他设备远程控制本机</strong>
+                  <p class="muted small">在用户会话启动 TailRemote 采集与输入注入进程</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-host" checked />
+                  <span class="slider round"></span>
+                </label>
+              </div>
+
+              <div class="share-url-box" id="my-share-box">
+                <span class="info-label">本机远程控制地址 (Serve 443/7443)：</span>
+                <div class="url-copy-row">
+                  <input type="text" id="my-remote-url" readonly value="" placeholder="入网后生成专属链接" />
+                  <button id="btn-copy-url" class="btn btn-primary btn-sm">复制链接</button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Exit Node -->
+          <article class="card">
+            <div class="card-header">
+              <h2>出口节点 (Exit Node)</h2>
+            </div>
+            <div class="card-body">
+              <div class="setting-toggle-row">
+                <div>
+                  <strong>将本机广播为出口节点</strong>
+                  <p class="muted small">允许网络内其他设备通过本机的网络连接访问互联网</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-advertise-exit" />
+                  <span class="slider round"></span>
+                </label>
+              </div>
+              <div class="current-exit-status" id="current-exit-status">
+                <span class="info-label">当前出口节点路由：</span>
+                <span id="active-exit-node-label" class="muted">未启用（直接通过本地网络上网）</span>
+                <button id="btn-clear-exit" class="btn btn-sm btn-ghost hidden">取消出口节点</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: Network Settings & Enrollment -->
+      <section id="tab-network" class="tab-panel" role="tabpanel">
+        <div class="cards-grid">
+          <!-- Card: Join / Reconnect -->
+          <article class="card">
+            <div class="card-header">
+              <h2>加入网络 / 重新入网</h2>
+            </div>
+            <div class="card-body">
+              <p class="muted">支持自建 Headscale 或官方 Tailscale 控制服务器。通过预授权 Key 一键完成身份认证。</p>
+              
+              <div class="form-group">
+                <label for="input-login-server">控制服务器地址 (Headscale URL，留空使用官方)</label>
+                <input id="input-login-server" type="url" placeholder="https://hs.example.com" />
+              </div>
+
+              <div class="form-group">
+                <div class="label-with-action">
+                  <label for="input-auth-key">预授权 Key (Auth Key)</label>
+                  <button id="btn-smart-paste" class="btn-link small">从剪贴板智能解析</button>
+                </div>
+                <div class="input-with-icon">
+                  <input id="input-auth-key" type="password" autocomplete="off" placeholder="hskey-auth-... 或 tskey-auth-..." />
+                  <button id="btn-toggle-eye" class="icon-suffix-btn" title="显示/隐藏 Key" aria-label="显示或隐藏Key">
+                    <svg id="eye-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <span class="form-hint">Key 只用于一次性入网注册，绝不保存在磁盘上。</span>
+              </div>
+
+              <div class="form-group">
+                <label for="input-hostname">本机节点名称 (Hostname，英文与数字)</label>
+                <input id="input-hostname" type="text" placeholder="例如：work-laptop" />
+              </div>
+
+              <div class="form-actions">
+                <button id="btn-enroll" class="btn btn-primary">加入网络并开启远程</button>
+                <span id="enroll-feedback" class="status-feedback"></span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Network Management -->
+          <article class="card">
+            <div class="card-header">
+              <h2>网络连接管理</h2>
+            </div>
+            <div class="card-body">
+              <p class="muted">如需临时暂停组网或切换账号，可在下方操作：</p>
+              <div class="action-buttons-stack">
+                <div class="action-item">
+                  <div>
+                    <strong>断开网络连接 (Disconnect)</strong>
+                    <p class="muted small">暂停组网连接，保留本机认证信息，可随时重新连接</p>
+                  </div>
+                  <button id="btn-disconnect" class="btn btn-outline">断开连接</button>
+                </div>
+
+                <div class="action-item danger-item">
+                  <div>
+                    <strong>退出当前网络 (Logout)</strong>
+                    <p class="muted small">注销本机在控制面的注册凭据，清空入网会话</p>
+                  </div>
+                  <button id="btn-logout" class="btn btn-danger">退出网络</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
 
   <script src="app.js"></script>
 </body>

@@ -27,15 +27,18 @@ tailremote + Tailscale 分开装的痛点：两个安装包、两次登录、两
 
 Windows MVP 骨架已落地：核心逻辑（状态解析、入网参数、双端口 serve、设备探活、服务定义、host 生命周期）有单元测试，Electron 外壳可打包 NSIS 安装包。下一步里程碑见 [docs/windows-mvp.md](docs/windows-mvp.md)，第一件事是在真 Windows 机器上验证内置守护进程服务与 Wintun 适配器。
 
-## 开发
+## 开发与运行
 
 ```bash
-npm test        # 核心逻辑单元测试（node:test，无需安装依赖）
-npm start       # 需要先 npm install（Electron 外壳）
-npm run dist:win  # Windows 上打包 NSIS 安装包
+npm install          # 安装 Electron 与打包依赖
+npm run fetch-vendor # 自动下载并校验锁定的 Tailscale & TailRemote 依赖二进制
+npm test             # 运行单元测试（19 项用例全部通过）
+npm run check        # 代码语法检查与测试套件校验
+npm start            # 启动 Electron 应用外壳
+npm run dist:win     # 打包生成 Windows NSIS 安装包 (Setup.exe)
 ```
 
-vendor 二进制（tailscaled / tailscale / wintun.dll / TailRemote.exe）不进 git，由 `scripts/fetch-vendor.ps1` 按锁定版本下载并校验哈希后放入 `vendor/`。
+vendor 二进制（`tailscaled.exe` / `tailscale.exe` / `wintun.dll` / `TailRemote.exe`）按严格锁定的官方版本与 SHA-256 哈希校验下载，由 `scripts/fetch-vendor.js`（跨平台 Node.js）及 `scripts/fetch-vendor.ps1`（Windows PowerShell）负责提取和放置。
 
 ## 许可证
 

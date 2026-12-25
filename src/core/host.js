@@ -1,7 +1,9 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const net = require('node:net');
+const path = require('node:path');
+const fs = require('node:fs');
 const { HOST_LOCAL_PORT } = require('./tailscale');
 
 /**
@@ -20,27 +22,56 @@ class HostManager {
     return !!this.child && !this.child.killed && this.child.exitCode === null;
   }
 
-  start() {
+  start(args = ['start', '--headless']) {
     if (this.running) return { started: false, reason: 'already-running' };
-    this.child = this.spawnImpl(this.hostExe, [], {
-      detached: false,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    this.child.on('exit', () => {
-      this.child = null;
-    });
-    return { started: true, pid: this.child.pid };
+    if (!this.hostExe || !fs.existsSync(this.hostExe)) {
+      return { started: false, reason: 'executable-not-found' };
+    }
+
+    try {
+      this.child = this.spawnImpl(this.hostExe, args, {
+        cwd: path.dirname(this.hostExe),
+        detached: false,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+
+      this.child.on('exit', () => {
+        this.child = null;
+      });
+
+      return { started: true, pid: this.child.pid };
+    } catch (err) {
+      return { started: false, reason: err.message };
+    }
   }
 
   stop() {
-    if (!this.running) return { stopped: false, reason: 'not-running' };
-    this.child.kill();
-    this.child = null;
-    return { stopped: true };
+    let stoppedAny = false;
+    if (this.child) {
+      this.child.kill();
+      this.child = null;
+      stoppedAny = true;
+    }
+
+    // Attempt graceful shutdown via host CLI stop
+    if (this.hostExe && fs.existsSync(this.hostExe)) {
+      try {
+        spawnSync(this.hostExe, ['stop'], {
+          cwd: path.dirname(this.hostExe),
+          windowsHide: true,
+          timeout: 3000,
+        });
+        stoppedAny = true;
+      } catch {
+        // ignore
+      }
+    }
+
+    return { stopped: stoppedAny };
   }
 
-  /** TCP-level health check against the host backend on 127.0.0.1. */
+  /** TCP-level health check against the host backend on 127.0.0.1:17581. */
   healthCheck(timeoutMs = 1500) {
     return new Promise((resolve) => {
       const socket = net.connect({ host: '127.0.0.1', port: HOST_LOCAL_PORT });

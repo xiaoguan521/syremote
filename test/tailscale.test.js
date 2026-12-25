@@ -111,3 +111,52 @@ test('probeDevice reports unreachable when both ports fail', async () => {
   const result = await probeDevice(peer, async () => { throw new Error('down'); }, 100);
   assert.equal(result.reachable, false);
 });
+
+test('buildSetExitNodeArgs and buildClearExitNodeArgs create correct arguments', () => {
+  const { buildSetExitNodeArgs, buildClearExitNodeArgs, buildAdvertiseExitNodeArgs } = require('../src/core/tailscale');
+  assert.deepEqual(buildSetExitNodeArgs('100.64.0.5', true), ['set', '--exit-node=100.64.0.5', '--exit-node-allow-lan-access=true']);
+  assert.deepEqual(buildSetExitNodeArgs('mini', false), ['set', '--exit-node=mini']);
+  assert.deepEqual(buildClearExitNodeArgs(), ['set', '--exit-node=']);
+  assert.deepEqual(buildAdvertiseExitNodeArgs(true), ['set', '--advertise-exit-node=true']);
+  assert.deepEqual(buildAdvertiseExitNodeArgs(false), ['set', '--advertise-exit-node=false']);
+});
+
+test('buildDownArgs and buildLogoutArgs create correct arguments', () => {
+  const { buildDownArgs, buildLogoutArgs, buildServeOffArgs } = require('../src/core/tailscale');
+  assert.deepEqual(buildDownArgs(), ['down']);
+  assert.deepEqual(buildLogoutArgs(), ['logout']);
+  assert.deepEqual(buildServeOffArgs(443), ['serve', '--https=443', 'off']);
+});
+
+test('parseEnrollString parses plain keys, invite URLs, and JSON strings', () => {
+  const { parseEnrollString } = require('../src/core/tailscale');
+  // Plain key
+  assert.deepEqual(parseEnrollString('tskey-auth-abc123xyz'), {
+    loginServer: '',
+    authKey: 'tskey-auth-abc123xyz',
+    hostname: '',
+  });
+
+  // URL with query param
+  const urlRes = parseEnrollString('https://hs.example.com/register?key=hskey-auth-999&hostname=node-1');
+  assert.equal(urlRes.loginServer, 'https://hs.example.com');
+  assert.equal(urlRes.authKey, 'hskey-auth-999');
+  assert.equal(urlRes.hostname, 'node-1');
+
+  // JSON string
+  const jsonRes = parseEnrollString('{"loginServer":"https://hs.example.com","authKey":"hskey-secret","hostname":"box"}');
+  assert.equal(jsonRes.loginServer, 'https://hs.example.com');
+  assert.equal(jsonRes.authKey, 'hskey-secret');
+  assert.equal(jsonRes.hostname, 'box');
+
+  assert.equal(parseEnrollString(''), null);
+  assert.equal(parseEnrollString(null), null);
+});
+
+test('parseNode extracts IPv4, IPv6 and direct connection indicators', () => {
+  const status = parseStatus(STATUS);
+  const mini = status.peers[0];
+  assert.equal(mini.ipv4, '100.64.0.5');
+  assert.equal(mini.ipv6, '');
+  assert.equal(status.self.ipv4, '100.64.0.3');
+});

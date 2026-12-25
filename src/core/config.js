@@ -11,6 +11,14 @@ const DEFAULT_CONFIG = Object.freeze({
   hostEnabled: true,
   // Serve the host on 443 (bare domain) plus 7443 (official-client compat).
   servePorts: [443, 7443],
+  // Preferred exit node peer DNS name or IP (empty if none)
+  exitNode: '',
+  // Whether this node advertises itself as an exit node
+  advertiseExitNode: false,
+  // Automatically start with system
+  autoStart: true,
+  // UI Theme: 'light' | 'dark' | 'system'
+  theme: 'system',
 });
 
 function normalizeConfig(raw) {
@@ -25,6 +33,10 @@ function normalizeConfig(raw) {
   cfg.hostEnabled = cfg.hostEnabled !== false;
   cfg.loginServer = typeof cfg.loginServer === 'string' ? cfg.loginServer.trim() : '';
   cfg.hostname = typeof cfg.hostname === 'string' ? cfg.hostname.trim() : '';
+  cfg.exitNode = typeof cfg.exitNode === 'string' ? cfg.exitNode.trim() : '';
+  cfg.advertiseExitNode = Boolean(cfg.advertiseExitNode);
+  cfg.autoStart = cfg.autoStart !== false;
+  cfg.theme = ['light', 'dark', 'system'].includes(cfg.theme) ? cfg.theme : 'system';
   return cfg;
 }
 
