@@ -181,3 +181,37 @@ test('validateViewerUrl enforces known tailnet peer allowlist when provided', ()
   assert.throws(() => validateViewerUrl('https://mini.tail.example.com.evil.com', allowed), /known tailnet device/);
   assert.throws(() => validateViewerUrl('https://mini.tail.example.com', new Set()), /known tailnet device/);
 });
+
+test('parseNode treats CurAddr non-empty as direct even when home Relay is set and parses byte counters', () => {
+  const { parseNode } = require('../src/core/tailscale');
+  const direct = parseNode({
+    ID: '10',
+    HostName: 'direct-box',
+    DNSName: 'direct-box.tail.example.com.',
+    Online: true,
+    Active: true,
+    Relay: 'hkg',
+    CurAddr: '203.0.113.10:41641',
+    RxBytes: 123456,
+    TxBytes: 654321,
+  });
+  assert.equal(direct.isDirect, true);
+  assert.equal(direct.relay, 'hkg');
+  assert.equal(direct.rxBytes, 123456);
+  assert.equal(direct.txBytes, 654321);
+
+  const relayed = parseNode({
+    ID: '11',
+    HostName: 'relay-box',
+    DNSName: 'relay-box.tail.example.com.',
+    Online: true,
+    Active: true,
+    Relay: 'hkg',
+    CurAddr: '',
+    RxBytes: 500,
+    TxBytes: 700,
+  });
+  assert.equal(relayed.isDirect, false);
+  assert.equal(relayed.rxBytes, 500);
+  assert.equal(relayed.txBytes, 700);
+});

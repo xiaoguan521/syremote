@@ -29,6 +29,7 @@ function windowsPaths(resourceDir, dataRoot, options = {}) {
     dataDir: data,
     stateDir: `${data}\\state`,
     configFile: `${data}\\config.json`,
+    quotaFile: `${data}\\quota.json`,
     logFile: `${data}\\logs\\tailscaled.log`,
   };
 }

@@ -43,6 +43,7 @@ const {
   parseServiceStatus,
 } = require('../core/service');
 const { HostManager } = require('../core/host');
+const { RelayQuotaTracker } = require('../core/quota');
 
 const isWindows = process.platform === 'win32';
 // Portable is the primary form: electron-builder's portable target sets
@@ -73,10 +74,17 @@ const paths = windowsPaths(resourceDir, dataRoot.root, dataRoot.options);
 const configFile = isWindows
   ? paths.configFile
   : path.join(app.getPath('userData'), 'config.json');
+const quotaFile = isWindows
+  ? paths.quotaFile
+  : path.join(app.getPath('userData'), 'quota.json');
 
 let config = loadConfig(configFile);
+const quota = new RelayQuotaTracker(quotaFile);
 let mainWindow = null;
 let tray = null;
+const viewerWindows = new Set();
+let quotaTimer = null;
+let quotaExpiryInFlight = false;
 const host = new HostManager(paths.hostExe, undefined, {
   SYREMOTE_TAILSCALE_CLI: paths.tailscaleCli,
   SYREMOTE_TAILSCALE_SOCKET: SOCKET_PIPE,
@@ -207,7 +215,63 @@ async function startService() {
   return startDaemonDirectly();
 }
 
+function closeAllViewerWindows() {
+  for (const win of Array.from(viewerWindows)) {
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      // ignore
+    }
+  }
+  viewerWindows.clear();
+}
+
+async function enforceRelayQuotaExpiry() {
+  if (quotaExpiryInFlight) return;
+  quotaExpiryInFlight = true;
+  try {
+    closeAllViewerWindows();
+    await stopServe();
+    host.stop(true);
+    try {
+      await runCli(buildLogoutArgs(), 15000);
+    } catch (err) {
+      console.warn('SyRemote: relay quota logout failed:', err.message);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('syremote:quotaExpired', quota.snapshot());
+      if (!mainWindow.isVisible()) mainWindow.show();
+    }
+  } finally {
+    quotaExpiryInFlight = false;
+  }
+}
+
+function startQuotaMonitor() {
+  if (quotaTimer) return;
+  quotaTimer = setInterval(async () => {
+    if (quotaExpiryInFlight) return;
+    if (!isDaemonRunning() && !hasExistingState()) return;
+    try {
+      const out = await runCli(['status', '--json'], 8000);
+      const parsed = parseStatus(out);
+      updateKnownPeerHosts(parsed);
+      const update = quota.ingestStatus(parsed);
+      if (update.shouldEnforceExpiry) {
+        await enforceRelayQuotaExpiry();
+      }
+    } catch {
+      // Daemon not ready or logged out; ignore background tick
+    }
+  }, 3000);
+}
+
 function cleanupOnQuit() {
+  if (quotaTimer) {
+    clearInterval(quotaTimer);
+    quotaTimer = null;
+  }
+  closeAllViewerWindows();
   if (daemonChild) {
     try {
       daemonChild.kill();
@@ -237,6 +301,10 @@ async function getStatus() {
     const out = await runCli(['status', '--json'], 15000);
     const parsed = parseStatus(out);
     updateKnownPeerHosts(parsed);
+    const quotaUpdate = quota.ingestStatus(parsed);
+    if (quotaUpdate.shouldEnforceExpiry) {
+      enforceRelayQuotaExpiry().catch(() => {});
+    }
     lastDaemonHint = '';
     const hostHealthy = await host.healthCheck(800);
     const serviceStatus = await getServiceStatus();
@@ -253,6 +321,7 @@ async function getStatus() {
       serviceStatus,
       daemonHint: '',
       selfUrls,
+      quota: quotaUpdate.snapshot,
       config,
     };
   } catch (err) {
@@ -264,6 +333,7 @@ async function getStatus() {
       daemonHint: lastDaemonHint,
       hostHealthy: false,
       selfUrls: [],
+      quota: quota.snapshot(),
       config,
     };
   }
@@ -306,6 +376,8 @@ async function enroll(opts) {
   }
 
   await runCli(args, 60000);
+  // Fresh enrollment with a new pre-auth key starts with a clean relay quota.
+  quota.resetForNewEnrollment();
 
   config = saveConfig(configFile, {
     ...config,
@@ -370,6 +442,7 @@ async function listDevices() {
       error: res.error,
       serviceStatus: res.serviceStatus,
       daemonHint: res.daemonHint || '',
+      quota: res.quota || quota.snapshot(),
       devices: [],
     };
   }
@@ -391,11 +464,15 @@ async function listDevices() {
     hostHealthy: res.hostHealthy,
     serviceStatus: res.serviceStatus,
     daemonHint: '',
+    quota: res.quota || quota.snapshot(),
     selfUrls: res.selfUrls,
   };
 }
 
 function openDevice(rawUrl, title = 'SyRemote Remote Desktop') {
+  if (quota.snapshot().expired) {
+    throw new Error('中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网');
+  }
   const url = validateViewerUrl(rawUrl, knownPeerHosts);
   const allowedOrigin = new URL(url).origin;
   const win = new BrowserWindow({
@@ -410,6 +487,11 @@ function openDevice(rawUrl, title = 'SyRemote Remote Desktop') {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  viewerWindows.add(win);
+  win.on('closed', () => {
+    viewerWindows.delete(win);
   });
 
   // Restrict embedded viewer to its validated tailnet origin only
@@ -539,6 +621,7 @@ app.whenReady().then(() => {
     return config;
   });
   ipcMain.handle('syremote:getStatus', () => getStatus());
+  ipcMain.handle('syremote:getQuota', () => quota.snapshot());
   ipcMain.handle('syremote:listDevices', () => listDevices());
   ipcMain.handle('syremote:enroll', (_event, opts) => enroll(opts || {}));
   ipcMain.handle('syremote:disconnect', () => disconnect());
@@ -559,13 +642,14 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   applyAutoStart();
+  startQuotaMonitor();
 
   // Only spin up the network daemon & host automatically if the node has
   // previously enrolled or the installed Windows service is already running.
   if (hasExistingState()) {
     startService()
       .then((res) => {
-        if (res && res.success && config.hostEnabled) {
+        if (res && res.success && config.hostEnabled && !quota.snapshot().expired) {
           host.start();
         }
       })
@@ -575,7 +659,7 @@ app.whenReady().then(() => {
   } else {
     getServiceStatus()
       .then((svcStatus) => {
-        if (svcStatus === 'RUNNING' && config.hostEnabled) {
+        if (svcStatus === 'RUNNING' && config.hostEnabled && !quota.snapshot().expired) {
           host.start();
         }
       })

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('syremote', {
   getConfig: () => ipcRenderer.invoke('syremote:getConfig'),
   saveConfig: (newCfg) => ipcRenderer.invoke('syremote:saveConfig', newCfg),
   getStatus: () => ipcRenderer.invoke('syremote:getStatus'),
+  getQuota: () => ipcRenderer.invoke('syremote:getQuota'),
   listDevices: () => ipcRenderer.invoke('syremote:listDevices'),
   enroll: (opts) => ipcRenderer.invoke('syremote:enroll', opts),
   disconnect: () => ipcRenderer.invoke('syremote:disconnect'),
@@ -23,5 +24,10 @@ contextBridge.exposeInMainWorld('syremote', {
     const handler = () => callback();
     ipcRenderer.on('syremote:triggerRefresh', handler);
     return () => ipcRenderer.removeListener('syremote:triggerRefresh', handler);
+  },
+  onQuotaExpired: (callback) => {
+    const handler = (_event, snapshot) => callback(snapshot);
+    ipcRenderer.on('syremote:quotaExpired', handler);
+    return () => ipcRenderer.removeListener('syremote:quotaExpired', handler);
   },
 });

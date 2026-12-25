@@ -102,7 +102,9 @@ function createDeviceCard(device, currentExitNode) {
   if (device.online) {
     const connTag = document.createElement('span');
     connTag.className = `tag ${device.isDirect ? 'tag-direct' : 'tag-relay'}`;
-    connTag.textContent = device.isDirect ? '直连' : (device.relay ? `DERP (${device.relay})` : '中继');
+    connTag.textContent = device.isDirect
+      ? '直连 · 免流量'
+      : (device.relay ? `DERP (${device.relay}) · 计中转` : '中继 · 计中转');
     tags.appendChild(connTag);
   }
 
@@ -250,6 +252,73 @@ function renderDevices() {
   container.replaceChildren(...filtered.map((d) => createDeviceCard(d, currentExitNode)));
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function renderQuota(quota) {
+  if (!quota || typeof quota !== 'object') return;
+  const usedStr = formatBytes(quota.relayBytesUsed);
+  const limitStr = formatBytes(quota.limitBytes);
+  const remStr = formatBytes(quota.remainingBytes);
+  const directStr = formatBytes(quota.directBytesUsed);
+  const pct = Math.min(100, Math.max(0, Number(quota.percent) || 0));
+
+  const pill = $('header-quota-pill');
+  if (pill) {
+    pill.textContent = quota.expired
+      ? `中转已耗尽 (${limitStr})`
+      : `中转 ${usedStr} / ${limitStr}`;
+    pill.className = `quota-pill${quota.expired || pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : ''}`;
+  }
+
+  const alertEl = $('quota-expired-alert');
+  if (alertEl) {
+    if (quota.expired) {
+      alertEl.classList.remove('hidden');
+      $('quota-expired-msg').textContent = `中转流量已达 ${limitStr} 上限，本机已自动注销退出网络。请重新申请预授权 Key 入网（直连流量不计入额度）。`;
+    } else {
+      alertEl.classList.add('hidden');
+    }
+  }
+
+  const usedEl = $('quota-used-label');
+  if (usedEl) usedEl.textContent = `${usedStr} / ${limitStr}`;
+  const pctEl = $('quota-percent-label');
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  const remEl = $('quota-remaining-label');
+  if (remEl) remEl.textContent = quota.expired ? '0 B（已失效）' : remStr;
+  const directEl = $('quota-direct-label');
+  if (directEl) directEl.textContent = `${directStr} (免费 ∞)`;
+
+  const track = $('quota-progress-track');
+  if (track) track.setAttribute('aria-valuenow', String(Math.round(pct)));
+  const fill = $('quota-bar-fill');
+  if (fill) {
+    fill.style.width = `${pct}%`;
+    fill.className = `quota-bar-fill${quota.expired || pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : ''}`;
+  }
+
+  const badge = $('quota-status-badge');
+  if (badge) {
+    if (quota.expired) {
+      badge.textContent = '已失效 (需重新入网)';
+      badge.className = 'badge tag-relay';
+    } else if (pct >= 75) {
+      badge.textContent = '余量偏低';
+      badge.className = 'badge tag-relay';
+    } else {
+      badge.textContent = '正常';
+      badge.className = 'badge tag-online';
+    }
+  }
+}
+
 // --- Refresh Main Data ---
 async function refresh(isManual = false) {
   if (state.refreshing) return;
@@ -265,11 +334,16 @@ async function refresh(isManual = false) {
     ]);
 
     state.config = cfg;
+    if (devRes.quota) {
+      renderQuota(devRes.quota);
+    }
 
     if (!devRes.ok) {
       // Handle disconnected or error state
       $('header-dot').className = 'status-dot dot-yellow';
-      $('header-status-text').textContent = '未加入网络或服务未连接';
+      $('header-status-text').textContent = devRes.quota && devRes.quota.expired
+        ? '中转额度已耗尽 · 已注销'
+        : '未加入网络或服务未连接';
 
       if (devRes.daemonHint) {
         $('service-alert').classList.remove('hidden');
@@ -533,9 +607,27 @@ function setupEvents() {
     }
   });
 
+  // Re-enroll jump button from quota expired banner
+  const reenrollBtn = $('btn-go-reenroll');
+  if (reenrollBtn) {
+    reenrollBtn.addEventListener('click', () => {
+      const networkTab = document.querySelector('[data-tab="tab-network"]');
+      if (networkTab) networkTab.click();
+    });
+  }
+
   // Listen for Tray refresh
   if (window.syremote && window.syremote.onTriggerRefresh) {
     window.syremote.onTriggerRefresh(() => refresh(true));
+  }
+
+  // Listen for relay quota expiry push event from main process
+  if (window.syremote && window.syremote.onQuotaExpired) {
+    window.syremote.onQuotaExpired((snapshot) => {
+      renderQuota(snapshot);
+      showToast('中转流量已达 200 MB 上限，本机已自动注销，请重新申请 Key 入网', 6000);
+      refresh(true);
+    });
   }
 }
 

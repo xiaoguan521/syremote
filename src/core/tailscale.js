@@ -22,7 +22,13 @@ function parseNode(node) {
   const ips = Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs.slice() : [];
   const ipv4 = ips.find((ip) => ip.includes('.')) || '';
   const ipv6 = ips.find((ip) => ip.includes(':')) || '';
-  const isDirect = !node.Relay && Boolean(node.CurAddr);
+  const curAddr = typeof node.CurAddr === 'string' ? node.CurAddr.trim() : '';
+  const relay = typeof node.Relay === 'string' ? node.Relay.trim() : '';
+  // In Tailscale status --json, Relay is the peer's home DERP region (usually
+  // populated even on direct P2P links); CurAddr non-empty indicates direct UDP.
+  const isDirect = Boolean(curAddr);
+  const rxBytes = Number.isFinite(node.RxBytes) && node.RxBytes >= 0 ? node.RxBytes : 0;
+  const txBytes = Number.isFinite(node.TxBytes) && node.TxBytes >= 0 ? node.TxBytes : 0;
   return {
     id: node.ID || '',
     hostName: node.HostName || dnsName.split('.')[0] || '',
@@ -33,9 +39,11 @@ function parseNode(node) {
     ips,
     ipv4,
     ipv6,
-    relay: node.Relay || '',
-    curAddr: node.CurAddr || '',
+    relay,
+    curAddr,
     isDirect,
+    rxBytes,
+    txBytes,
     lastSeen: node.LastSeen || '',
     exitNodeOption: node.ExitNodeOption === true,
     exitNode: node.ExitNode === true,

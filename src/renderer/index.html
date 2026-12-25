@@ -46,6 +46,7 @@
       </nav>
 
       <div class="header-actions">
+        <span id="header-quota-pill" class="quota-pill" title="直连 P2P 不计流量；DERP 中转达 200 MB 自动注销">中转 0 B / 200 MB</span>
         <button id="refresh-btn" class="icon-btn" title="立即刷新 (Ctrl+R)" aria-label="立即刷新">
           <svg id="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
         </button>
@@ -54,6 +55,15 @@
 
     <!-- Main Content Container -->
     <main class="app-main">
+      <!-- Quota Expired Alert Banner -->
+      <aside id="quota-expired-alert" class="alert-banner alert-danger hidden" role="alert">
+        <div class="alert-content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+          <span id="quota-expired-msg">中转流量已达 200 MB 上限，本机已自动注销退出网络。请重新申请预授权 Key 入网（直连不计入额度）。</span>
+        </div>
+        <button id="btn-go-reenroll" class="btn btn-sm btn-danger">重新入网</button>
+      </aside>
+
       <!-- Service Alert Banner (when service stopped) -->
       <aside id="service-alert" class="alert-banner alert-warning hidden" role="alert">
         <div class="alert-content">
@@ -165,6 +175,34 @@
                 <span class="info-label">当前出口节点路由：</span>
                 <span id="active-exit-node-label" class="muted">未启用（直接通过本地网络上网）</span>
                 <button id="btn-clear-exit" class="btn btn-sm btn-ghost hidden">取消出口节点</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Relay Traffic Quota -->
+          <article class="card">
+            <div class="card-header">
+              <h2>中转流量额度 (直连免流量)</h2>
+              <span class="badge tag-online" id="quota-status-badge">正常</span>
+            </div>
+            <div class="card-body">
+              <p class="muted small">P2P 直连流量不计入额度；经 DERP 中转累计达到上限后自动注销节点，需重新申请 Key 入网。</p>
+              <div class="quota-bar-wrap">
+                <div class="quota-stats-row">
+                  <span id="quota-used-label" class="code-val">0 B / 200.0 MB</span>
+                  <span id="quota-percent-label" class="muted small">0%</span>
+                </div>
+                <div class="quota-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="quota-progress-track">
+                  <div class="quota-bar-fill" id="quota-bar-fill" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="info-row">
+                <span class="info-label">剩余中转额度</span>
+                <span class="info-val code-val" id="quota-remaining-label">200.0 MB</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">已免计直连流量 (P2P)</span>
+                <span class="info-val code-val" id="quota-direct-label">0 B (免费 ∞)</span>
               </div>
             </div>
           </article>
