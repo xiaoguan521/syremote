@@ -1,0 +1,161 @@
+'use strict';
+
+/**
+ * Pure helpers around the Tailscale CLI.
+ *
+ * SyRemote bundles its own tailscaled + tailscale CLI and always talks to the
+ * bundled daemon through a dedicated socket, so it never hijacks an existing
+ * official Tailscale installation. Everything in this module is side-effect
+ * free and unit-tested; process execution lives in the Electron main process.
+ */
+
+const HOST_LOCAL_PORT = 17581; // tailremote host HTTP backend on 127.0.0.1
+const SERVE_PORTS = [443, 7443]; // 443 primary (bare domain), 7443 compat
+
+function trimDnsName(name) {
+  return typeof name === 'string' ? name.replace(/\.+$/, '') : '';
+}
+
+function parseNode(node) {
+  if (!node || typeof node !== 'object') return null;
+  const dnsName = trimDnsName(node.DNSName);
+  return {
+    id: node.ID || '',
+    hostName: node.HostName || dnsName.split('.')[0] || '',
+    dnsName,
+    os: node.OS || '',
+    online: node.Online === true,
+    active: node.Active === true,
+    ips: Array.isArray(node.TailscaleIPs) ? node.TailscaleIPs.slice() : [],
+    relay: node.Relay || '',
+    curAddr: node.CurAddr || '',
+    lastSeen: node.LastSeen || '',
+    exitNodeOption: node.ExitNodeOption === true,
+    exitNode: node.ExitNode === true,
+  };
+}
+
+/** Parse `tailscale status --json` output (object or JSON string). */
+function parseStatus(input) {
+  const data = typeof input === 'string' ? JSON.parse(input) : input;
+  if (!data || typeof data !== 'object') {
+    throw new Error('Unexpected tailscale status output');
+  }
+  const peers = Object.values(data.Peer || {})
+    .map(parseNode)
+    .filter(Boolean)
+    .sort((a, b) => Number(b.online) - Number(a.online) || a.hostName.localeCompare(b.hostName));
+  return {
+    backendState: data.BackendState || '',
+    self: parseNode(data.Self),
+    peers,
+    certDomains: Array.isArray(data.CertDomains) ? data.CertDomains.slice() : [],
+    health: Array.isArray(data.Health) ? data.Health.slice() : [],
+  };
+}
+
+/** Candidate viewer URLs for a peer, bare-domain 443 first, 7443 fallback. */
+function deviceUrls(peer) {
+  if (!peer || !peer.dnsName) return [];
+  return SERVE_PORTS.map((port) =>
+    port === 443 ? `https://${peer.dnsName}` : `https://${peer.dnsName}:${port}`,
+  );
+}
+
+const HOSTNAME_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+function validateEnrollOptions(opts) {
+  const errors = [];
+  if (!opts || typeof opts !== 'object') return ['options required'];
+  if (opts.loginServer) {
+    let url;
+    try {
+      url = new URL(opts.loginServer);
+    } catch {
+      errors.push('loginServer must be a valid URL');
+    }
+    if (url && url.protocol !== 'https:') {
+      errors.push('loginServer must use https');
+    }
+  }
+  if (opts.hostname && !HOSTNAME_RE.test(opts.hostname)) {
+    errors.push('hostname must be a single DNS label');
+  }
+  return errors;
+}
+
+/**
+ * Build `tailscale up` arguments for enrollment.
+ * The auth key is a one-time secret: it is only ever passed as a CLI
+ * argument, never persisted. Use redactArgs() before logging.
+ */
+function buildUpArgs(opts = {}) {
+  const errors = validateEnrollOptions(opts);
+  if (errors.length) throw new Error(errors.join('; '));
+  const args = ['up', '--accept-dns=true', '--accept-routes=false'];
+  if (opts.loginServer) args.push(`--login-server=${opts.loginServer.replace(/\/+$/, '')}`);
+  if (opts.authKey) args.push(`--auth-key=${opts.authKey}`);
+  if (opts.hostname) args.push(`--hostname=${opts.hostname}`);
+  if (opts.exitNode) args.push(`--exit-node=${opts.exitNode}`);
+  if (opts.advertiseExitNode) args.push('--advertise-exit-node');
+  return args;
+}
+
+function redactArgs(args) {
+  return args.map((a) => (a.startsWith('--auth-key=') ? '--auth-key=***' : a));
+}
+
+/** `tailscale serve` arguments exposing the tailremote host on one port. */
+function buildServeArgs(port) {
+  if (!SERVE_PORTS.includes(port)) throw new Error(`unsupported serve port ${port}`);
+  return ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${HOST_LOCAL_PORT}`];
+}
+
+function buildServeOffArgs(port) {
+  if (!SERVE_PORTS.includes(port)) throw new Error(`unsupported serve port ${port}`);
+  return ['serve', `--https=${port}`, 'off'];
+}
+
+/**
+ * Probe a peer for a running tailremote host via /api/device.
+ * Tries 443 first, then 7443, so mixed SyRemote/official fleets still
+ * discover each other. fetchImpl is injected for tests.
+ */
+async function probeDevice(peer, fetchImpl, timeoutMs = 2500) {
+  const urls = deviceUrls(peer);
+  for (const base of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(`${base}/api/device`, { signal: controller.signal });
+      if (res && (res.ok || res.status === 401)) {
+        let info = null;
+        try {
+          info = await res.json();
+        } catch {
+          info = null;
+        }
+        return { reachable: true, url: base, status: res.status, info };
+      }
+    } catch {
+      // try next candidate
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { reachable: false, url: urls[0] || null, status: 0, info: null };
+}
+
+module.exports = {
+  HOST_LOCAL_PORT,
+  SERVE_PORTS,
+  trimDnsName,
+  parseStatus,
+  deviceUrls,
+  validateEnrollOptions,
+  buildUpArgs,
+  redactArgs,
+  buildServeArgs,
+  buildServeOffArgs,
+  probeDevice,
+};

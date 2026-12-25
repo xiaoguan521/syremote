@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+  <title>SyRemote</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>SyRemote</h1>
+    <p id="self-status" class="muted">正在读取网络状态…</p>
+  </header>
+
+  <section id="enroll" class="card">
+    <h2>加入网络</h2>
+    <label>控制服务器（Headscale 地址，留空为官方）
+      <input id="login-server" type="url" placeholder="https://hs.example.com" />
+    </label>
+    <label>预授权 Key（只用一次，不保存）
+      <input id="auth-key" type="password" autocomplete="off" placeholder="hskey-auth-…" />
+    </label>
+    <label>本机名称
+      <input id="hostname" type="text" placeholder="e490" />
+    </label>
+    <button id="enroll-btn">加入并开启远程</button>
+    <p id="enroll-msg" class="muted"></p>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <h2>我的设备</h2>
+      <button id="refresh-btn" class="ghost">刷新</button>
+    </div>
+    <div id="devices" class="devices"></div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

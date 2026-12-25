@@ -1,0 +1,45 @@
+{
+  "build": {
+    "appId": "com.xiaoguan521.syremote",
+    "extraResources": [
+      {
+        "filter": [
+          "**/*"
+        ],
+        "from": "vendor",
+        "to": "vendor"
+      }
+    ],
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh",
+      "oneClick": false,
+      "perMachine": true
+    },
+    "productName": "SyRemote",
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    }
+  },
+  "description": "One-app remote desktop: bundled Tailscale/Headscale networking + tailremote host/viewer. Windows first.",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "AGPL-3.0-only",
+  "main": "src/main/main.js",
+  "name": "syremote",
+  "scripts": {
+    "check": "node --check src/main/main.js && node --check src/main/preload.js && node --check src/renderer/app.js && npm test",
+    "dist:win": "electron-builder --win nsis --publish never",
+    "start": "electron .",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "version": "0.1.0"
+}

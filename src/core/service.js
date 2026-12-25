@@ -1,0 +1,72 @@
+'use strict';
+
+/**
+ * Windows service definition for the bundled tailscaled.
+ *
+ * The daemon runs as its own service (SyRemoteNet) with its own state
+ * directory and LocalAPI socket, separate from any official Tailscale
+ * installation. The shell talks to it through the bundled CLI with
+ * --socket=<pipe>. Command construction is pure and unit-tested; actually
+ * registering the service happens in the installer (build/installer.nsh)
+ * and is verified on a real Windows machine (milestone M1).
+ */
+
+const SERVICE_NAME = 'SyRemoteNet';
+const SOCKET_PIPE = '\\\\.\\pipe\\SyRemote\\tailscaled';
+
+function windowsPaths(installDir, programData) {
+  const base = installDir.replace(/[\\/]+$/, '');
+  const data = programData.replace(/[\\/]+$/, '');
+  return {
+    tailscaled: `${base}\\vendor\\tailscale\\tailscaled.exe`,
+    tailscaleCli: `${base}\\vendor\\tailscale\\tailscale.exe`,
+    wintun: `${base}\\vendor\\tailscale\\wintun.dll`,
+    hostExe: `${base}\\vendor\\tailremote\\TailRemote.exe`,
+    stateDir: `${data}\\SyRemote\\state`,
+    configFile: `${data}\\SyRemote\\config.json`,
+    logFile: `${data}\\SyRemote\\logs\\tailscaled.log`,
+  };
+}
+
+function tailscaledArgs(paths) {
+  return [
+    `--state=${paths.stateDir}\\tailscaled.state`,
+    `--socket=${SOCKET_PIPE}`,
+    '--tun=SyRemote',
+  ];
+}
+
+/** sc.exe argument list to create the service (run elevated by installer). */
+function buildServiceCreateArgs(paths) {
+  const binPath = `"${paths.tailscaled}" ${tailscaledArgs(paths).join(' ')}`;
+  return ['create', SERVICE_NAME, 'binPath=', binPath, 'start=', 'auto', 'DisplayName=', 'SyRemote Network'];
+}
+
+function buildServiceDeleteArgs() {
+  return ['delete', SERVICE_NAME];
+}
+
+function buildServiceStartArgs() {
+  return ['start', SERVICE_NAME];
+}
+
+function buildServiceStopArgs() {
+  return ['stop', SERVICE_NAME];
+}
+
+/** CLI prefix that targets the bundled daemon instead of the official one. */
+function cliSocketArgs() {
+  return [`--socket=${SOCKET_PIPE}`];
+}
+
+module.exports = {
+  SERVICE_NAME,
+  SOCKET_PIPE,
+  windowsPaths,
+  tailscaledArgs,
+  buildServiceCreateArgs,
+  buildServiceDeleteArgs,
+  buildServiceStartArgs,
+  buildServiceStopArgs,
+  cliSocketArgs,
+};
