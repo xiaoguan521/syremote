@@ -107,9 +107,21 @@ function runSc(args, timeoutMs = 10000) {
 }
 
 let daemonChild = null;
+let lastDaemonHint = '';
+const knownPeerHosts = new Set();
 
 function isDaemonRunning() {
   return Boolean(daemonChild && !daemonChild.killed && daemonChild.exitCode === null);
+}
+
+function hasExistingState() {
+  try {
+    const stateFile = path.join(paths.stateDir, 'tailscaled.state');
+    if (fs.existsSync(stateFile) && fs.statSync(stateFile).size > 0) return true;
+  } catch {
+    // ignore
+  }
+  return Boolean(config.loginServer);
 }
 
 function logTail(file, lines = 20) {
@@ -122,19 +134,25 @@ function logTail(file, lines = 20) {
 
 async function startDaemonDirectly() {
   if (isDaemonRunning()) {
+    lastDaemonHint = '';
     return { success: true, status: 'RUNNING', mode: 'portable-daemon' };
   }
   if (!fs.existsSync(paths.tailscaled)) {
-    return { success: false, reason: 'tailscaled-not-found' };
+    lastDaemonHint = '未找到内置 tailscaled.exe，请重新获取完整安装包或运行 npm run fetch-vendor';
+    return { success: false, reason: 'tailscaled-not-found', hint: lastDaemonHint };
   }
   fs.mkdirSync(paths.stateDir, { recursive: true });
   fs.mkdirSync(path.dirname(paths.logFile), { recursive: true });
   const logFd = fs.openSync(paths.logFile, 'a');
-  daemonChild = spawn(paths.tailscaled, tailscaledArgs(paths), {
-    detached: false,
-    stdio: ['ignore', logFd, logFd],
-    windowsHide: true,
-  });
+  try {
+    daemonChild = spawn(paths.tailscaled, tailscaledArgs(paths), {
+      detached: false,
+      stdio: ['ignore', logFd, logFd],
+      windowsHide: true,
+    });
+  } finally {
+    fs.closeSync(logFd);
+  }
   daemonChild.on('exit', () => {
     daemonChild = null;
   });
@@ -144,6 +162,7 @@ async function startDaemonDirectly() {
     if (!isDaemonRunning()) break;
     try {
       await runCli(['status', '--json'], 3000);
+      lastDaemonHint = '';
       return { success: true, status: 'RUNNING', mode: 'portable-daemon', pid: daemonChild.pid };
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -154,10 +173,11 @@ async function startDaemonDirectly() {
     try { daemonChild.kill(); } catch { /* ignore */ }
     daemonChild = null;
   }
+  lastDaemonHint = '便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log';
   return {
     success: false,
     reason: 'daemon-did-not-start',
-    hint: '便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log',
+    hint: lastDaemonHint,
     logTail: tail,
   };
 }
@@ -176,6 +196,7 @@ async function startService() {
   // extraction dir, so a service binPath pointing there would break).
   const serviceStatus = await getServiceStatus();
   if (serviceStatus === 'RUNNING' || serviceStatus === 'START_PENDING') {
+    lastDaemonHint = '';
     return { success: true, status: serviceStatus, mode: 'service' };
   }
   return startDaemonDirectly();
@@ -193,10 +214,25 @@ function cleanupOnQuit() {
   host.stop();
 }
 
+function updateKnownPeerHosts(parsed) {
+  knownPeerHosts.clear();
+  if (!parsed) return;
+  if (parsed.self && parsed.self.dnsName) {
+    knownPeerHosts.add(parsed.self.dnsName.toLowerCase());
+  }
+  for (const peer of parsed.peers || []) {
+    if (peer && peer.dnsName) {
+      knownPeerHosts.add(peer.dnsName.toLowerCase());
+    }
+  }
+}
+
 async function getStatus() {
   try {
     const out = await runCli(['status', '--json'], 15000);
     const parsed = parseStatus(out);
+    updateKnownPeerHosts(parsed);
+    lastDaemonHint = '';
     const hostHealthy = await host.healthCheck(800);
     const serviceStatus = await getServiceStatus();
 
@@ -210,6 +246,7 @@ async function getStatus() {
       data: parsed,
       hostHealthy,
       serviceStatus,
+      daemonHint: '',
       selfUrls,
       config,
     };
@@ -219,6 +256,7 @@ async function getStatus() {
       ok: false,
       error: err.message,
       serviceStatus,
+      daemonHint: lastDaemonHint,
       hostHealthy: false,
       selfUrls: [],
       config,
@@ -256,6 +294,11 @@ async function enroll(opts) {
     exitNode: config.exitNode || undefined,
     advertiseExitNode: config.advertiseExitNode,
   });
+
+  const svc = await startService();
+  if (!svc.success) {
+    throw new Error(svc.hint || svc.reason || '网络守护进程未能启动');
+  }
 
   await runCli(args, 60000);
 
@@ -317,7 +360,13 @@ async function toggleHost(enabled) {
 async function listDevices() {
   const res = await getStatus();
   if (!res.ok || !res.data) {
-    return { ok: false, error: res.error, serviceStatus: res.serviceStatus, devices: [] };
+    return {
+      ok: false,
+      error: res.error,
+      serviceStatus: res.serviceStatus,
+      daemonHint: res.daemonHint || '',
+      devices: [],
+    };
   }
 
   const peers = res.data.peers || [];
@@ -336,12 +385,14 @@ async function listDevices() {
     devices,
     hostHealthy: res.hostHealthy,
     serviceStatus: res.serviceStatus,
+    daemonHint: '',
     selfUrls: res.selfUrls,
   };
 }
 
 function openDevice(rawUrl, title = 'SyRemote Remote Desktop') {
-  const url = validateViewerUrl(rawUrl);
+  const url = validateViewerUrl(rawUrl, knownPeerHosts);
+  const allowedOrigin = new URL(url).origin;
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -354,6 +405,18 @@ function openDevice(rawUrl, title = 'SyRemote Remote Desktop') {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  // Restrict embedded viewer to its validated tailnet origin only
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      if (new URL(targetUrl).origin !== allowedOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
 
   // Enable full keyboard navigation and common accelerators
@@ -389,6 +452,7 @@ function createWindow() {
     },
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   mainWindow.on('close', (event) => {
@@ -448,11 +512,13 @@ function createWindowIfNeeded() {
 }
 
 function applyAutoStart() {
-  if (!isWindows || !app.isPackaged) return;
+  // Portable builds stay zero-install (no registry Run entries, and Windows
+  // ignores HKCU\Run entries for admin-elevated executables anyway).
+  if (!isWindows || !app.isPackaged || isPortable) return;
   try {
     app.setLoginItemSettings({
       openAtLogin: config.autoStart !== false,
-      path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      path: process.execPath,
     });
   } catch {
     // login item is best-effort
@@ -489,10 +555,26 @@ app.whenReady().then(() => {
   createTray();
   applyAutoStart();
 
-  startService().catch(() => {});
-
-  if (config.hostEnabled) {
-    host.start();
+  // Only spin up the network daemon & host automatically if the node has
+  // previously enrolled or the installed Windows service is already running.
+  if (hasExistingState()) {
+    startService()
+      .then((res) => {
+        if (res && res.success && config.hostEnabled) {
+          host.start();
+        }
+      })
+      .catch((err) => {
+        console.warn('SyRemote: initial daemon start failed:', err.message);
+      });
+  } else {
+    getServiceStatus()
+      .then((svcStatus) => {
+        if (svcStatus === 'RUNNING' && config.hostEnabled) {
+          host.start();
+        }
+      })
+      .catch(() => {});
   }
 });
 

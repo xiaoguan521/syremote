@@ -33,41 +33,48 @@ function Verify-FileHash($filePath, $expectedHash) {
     Write-Host "Hash verified: $actual"
 }
 
+function Download-Verified($url, $destPath, $expectedHash) {
+    if (Test-Path $destPath) {
+        $actual = (Get-FileHash -Algorithm SHA256 $destPath).Hash.ToLower()
+        if ($actual -eq $expectedHash.ToLower()) {
+            Write-Host "Using verified cache: $destPath ($actual)"
+            return
+        }
+        Write-Host "Cached file $destPath failed hash check, re-downloading..."
+        Remove-Item -Force $destPath
+    }
+    Write-Host "Downloading $url ..."
+    Invoke-WebRequest -Uri $url -OutFile $destPath
+    Verify-FileHash $destPath $expectedHash
+}
+
 # --- 1. Fetch Tailscale ---
 $tsMsi = Join-Path $env:TEMP "tailscale-$TailscaleVersion-amd64.msi"
-if (-not (Test-Path $tsMsi)) {
-    Write-Host "Downloading Tailscale $TailscaleVersion from $TailscaleUrl ..."
-    Invoke-WebRequest -Uri $TailscaleUrl -OutFile $tsMsi
-}
-Verify-FileHash $tsMsi $TailscaleSha256
+Download-Verified $TailscaleUrl $tsMsi $TailscaleSha256
 
 $tsExtract = Join-Path $env:TEMP "tailscale-extract-$TailscaleVersion"
 if (Test-Path $tsExtract) { Remove-Item -Recurse -Force $tsExtract }
 New-Item -ItemType Directory -Force -Path $tsExtract | Out-Null
 
-Write-Host "Extracting Tailscale MSI..."
-if (Get-Command '7z' -ErrorAction SilentlyContinue) {
+Write-Host "Extracting Tailscale MSI (msiexec /a first)..."
+$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/a `"$tsMsi`" /qn TARGETDIR=`"$tsExtract`"" -Wait -PassThru
+
+$foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'tailscaled.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$foundTailscale  = Get-ChildItem -Path $tsExtract -Filter 'tailscale.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$foundWintun     = Get-ChildItem -Path $tsExtract -Filter 'wintun.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+
+if (($proc.ExitCode -ne 0 -or -not $foundTailscaled -or -not $foundTailscale -or -not $foundWintun) -and (Get-Command '7z' -ErrorAction SilentlyContinue)) {
+    Write-Host "msiexec extraction incomplete (exit $($proc.ExitCode)), falling back to 7z..."
+    Remove-Item -Recurse -Force $tsExtract
+    New-Item -ItemType Directory -Force -Path $tsExtract | Out-Null
     & 7z x -y "-o$tsExtract" $tsMsi | Out-Null
-} else {
-    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/a `"$tsMsi`" /qn TARGETDIR=`"$tsExtract`"" -Wait -PassThru
-    if ($proc.ExitCode -ne 0) {
-        throw "msiexec extraction failed with exit code $($proc.ExitCode)"
-    }
-}
 
-$foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'tailscaled.exe' -Recurse | Select-Object -First 1
-if (-not $foundTailscaled) {
-    $foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'Service' -Recurse | Select-Object -First 1
-}
-
-$foundTailscale  = Get-ChildItem -Path $tsExtract -Filter 'tailscale.exe' -Recurse | Select-Object -First 1
-if (-not $foundTailscale) {
-    $foundTailscale = Get-ChildItem -Path $tsExtract -Filter 'ClientCmd' -Recurse | Select-Object -First 1
-}
-
-$foundWintun     = Get-ChildItem -Path $tsExtract -Filter 'wintun.dll' -Recurse | Select-Object -First 1
-if (-not $foundWintun) {
-    $foundWintun = Get-ChildItem -Path $tsExtract -Filter 'WinTunApiLib' -Recurse | Select-Object -First 1
+    $foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'tailscaled.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $foundTailscaled) { $foundTailscaled = Get-ChildItem -Path $tsExtract -Filter 'Service' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    $foundTailscale  = Get-ChildItem -Path $tsExtract -Filter 'tailscale.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $foundTailscale) { $foundTailscale = Get-ChildItem -Path $tsExtract -Filter 'ClientCmd' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    $foundWintun     = Get-ChildItem -Path $tsExtract -Filter 'wintun.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $foundWintun) { $foundWintun = Get-ChildItem -Path $tsExtract -Filter 'WinTunApiLib' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
 }
 
 if (-not $foundTailscaled -or -not $foundTailscale -or -not $foundWintun) {
@@ -82,11 +89,7 @@ Write-Host "Tailscale binaries deployed to $tsDest"
 
 # --- 2. Fetch TailRemote ---
 $trZip = Join-Path $env:TEMP "TailRemote-$TailRemoteVersion-windows-x64.zip"
-if (-not (Test-Path $trZip)) {
-    Write-Host "Downloading TailRemote $TailRemoteVersion from $TailRemoteUrl ..."
-    Invoke-WebRequest -Uri $TailRemoteUrl -OutFile $trZip
-}
-Verify-FileHash $trZip $TailRemoteSha256
+Download-Verified $TailRemoteUrl $trZip $TailRemoteSha256
 
 $trExtract = Join-Path $env:TEMP "TailRemote-extract-$TailRemoteVersion"
 if (Test-Path $trExtract) { Remove-Item -Recurse -Force $trExtract }

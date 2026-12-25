@@ -170,9 +170,13 @@ function createDeviceCard(device, currentExitNode) {
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
       远程控制
     `;
-    connectBtn.addEventListener('click', () => {
-      window.syremote.openDevice(device.probe.url, device.hostName || device.dnsName);
-      showToast(`正在连接到 ${device.hostName}...`);
+    connectBtn.addEventListener('click', async () => {
+      try {
+        await window.syremote.openDevice(device.probe.url, device.hostName || device.dnsName);
+        showToast(`正在连接到 ${device.hostName}...`);
+      } catch (err) {
+        showToast(`无法打开远程窗口: ${err && err.message ? err.message : err}`);
+      }
     });
     actions.appendChild(connectBtn);
   }
@@ -267,9 +271,12 @@ async function refresh(isManual = false) {
       $('header-dot').className = 'status-dot dot-yellow';
       $('header-status-text').textContent = '未加入网络或服务未连接';
 
-      if (devRes.serviceStatus === 'STOPPED' || devRes.serviceStatus === 'NOT_INSTALLED') {
+      if (devRes.daemonHint) {
         $('service-alert').classList.remove('hidden');
-        $('service-alert-msg').textContent = `SyRemoteNet 系统服务当前处于 [${devRes.serviceStatus}] 状态`;
+        $('service-alert-msg').textContent = devRes.daemonHint;
+      } else if (devRes.serviceStatus === 'STOPPED' || devRes.serviceStatus === 'NOT_INSTALLED') {
+        $('service-alert').classList.remove('hidden');
+        $('service-alert-msg').textContent = '内置网络守护进程尚未启动，可在「入网与设置」中加入网络或点击右侧启动';
       } else {
         $('service-alert').classList.add('hidden');
       }
@@ -436,9 +443,9 @@ function setupEvents() {
     try {
       const res = await window.syremote.startService();
       if (res.success) {
-        showToast('已向系统发送服务启动指令');
+        showToast('网络守护进程已启动');
       } else {
-        showToast(`启动服务失败: ${res.status || res.reason}`);
+        showToast(res.hint || `启动服务失败: ${res.status || res.reason}`, 5000);
       }
       setTimeout(refresh, 2000);
     } catch (err) {

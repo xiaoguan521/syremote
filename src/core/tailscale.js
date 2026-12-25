@@ -233,8 +233,10 @@ async function probeDevice(peer, fetchImpl = globalThis.fetch, timeoutMs = 2500)
  * Only https MagicDNS-style hostnames on 443/7443 are allowed; anything
  * else (file:, http:, credentials, arbitrary ports) is rejected so a
  * compromised renderer cannot turn the viewer into a general browser.
+ * When allowedHosts is provided (e.g. peers from `tailscale status --json`),
+ * the hostname must also match a known tailnet device.
  */
-function validateViewerUrl(input) {
+function validateViewerUrl(input, allowedHosts) {
   let url;
   try {
     url = new URL(input);
@@ -246,9 +248,19 @@ function validateViewerUrl(input) {
   if (url.port && url.port !== '443' && url.port !== '7443') {
     throw new Error('viewer URL port must be 443 or 7443');
   }
-  const host = url.hostname;
+  const host = url.hostname.toLowerCase();
   if (!host.includes('.') || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(host)) {
     throw new Error('viewer URL host must be a MagicDNS name');
+  }
+  if (allowedHosts !== undefined && allowedHosts !== null) {
+    const allowed = new Set();
+    for (const h of allowedHosts) {
+      const normalized = trimDnsName(h).toLowerCase();
+      if (normalized) allowed.add(normalized);
+    }
+    if (!allowed.has(host)) {
+      throw new Error('viewer URL host is not a known tailnet device');
+    }
   }
   url.hash = '';
   return url.toString();

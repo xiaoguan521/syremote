@@ -22,7 +22,8 @@
       "perMachine": true
     },
     "portable": {
-      "artifactName": "${productName}-${version}-portable.${ext}"
+      "artifactName": "${productName}-${version}-portable.${ext}",
+      "requestExecutionLevel": "admin"
     },
     "productName": "SyRemote",
     "win": {
@@ -30,7 +31,6 @@
         "portable",
         "zip"
       ],
-      "requestedExecutionLevel": "requireAdministrator",
       "icon": "build/icon.png"
     }
   },
@@ -51,6 +51,5 @@
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\""
   },
-  "version": "0.1.0",
-  "author": "xiaoguan521"
+  "version": "0.1.0"
 }

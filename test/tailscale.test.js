@@ -172,3 +172,12 @@ test('validateViewerUrl only allows https MagicDNS on 443/7443', () => {
   assert.throws(() => validateViewerUrl('https://user:pass@mini.tail.example.com'), /credentials/);
   assert.throws(() => validateViewerUrl('https://localhost'), /MagicDNS/);
 });
+
+test('validateViewerUrl enforces known tailnet peer allowlist when provided', () => {
+  const allowed = new Set(['mini.tail.example.com', 'e490.tail.example.com.']);
+  assert.equal(validateViewerUrl('https://mini.tail.example.com', allowed), 'https://mini.tail.example.com/');
+  assert.equal(validateViewerUrl('https://E490.TAIL.EXAMPLE.COM:7443', allowed), 'https://e490.tail.example.com:7443/');
+  assert.throws(() => validateViewerUrl('https://evil.com', allowed), /known tailnet device/);
+  assert.throws(() => validateViewerUrl('https://mini.tail.example.com.evil.com', allowed), /known tailnet device/);
+  assert.throws(() => validateViewerUrl('https://mini.tail.example.com', new Set()), /known tailnet device/);
+});
