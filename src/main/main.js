@@ -35,6 +35,7 @@ const {
 } = require('../core/tailscale');
 const { loadConfig, saveConfig } = require('../core/config');
 const {
+  SOCKET_PIPE,
   windowsPaths,
   cliSocketArgs,
   tailscaledArgs,
@@ -76,7 +77,11 @@ const configFile = isWindows
 let config = loadConfig(configFile);
 let mainWindow = null;
 let tray = null;
-const host = new HostManager(paths.hostExe);
+const host = new HostManager(paths.hostExe, undefined, {
+  SYREMOTE_TAILSCALE_CLI: paths.tailscaleCli,
+  SYREMOTE_TAILSCALE_SOCKET: SOCKET_PIPE,
+  SYREMOTE_TAILSCALED_EXE: paths.tailscaled,
+});
 
 function cliPath() {
   if (fs.existsSync(paths.tailscaleCli)) return paths.tailscaleCli;

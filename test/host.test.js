@@ -53,3 +53,26 @@ test('HostManager healthCheck returns false when port is not listening', async (
   const ok = await host.healthCheck(100);
   assert.equal(ok, false);
 });
+
+test('HostManager forwards extraEnv variables to spawned host process', () => {
+  let capturedOptions = null;
+  const mockSpawn = (_exe, _args, opts) => {
+    capturedOptions = opts;
+    const child = new EventEmitter();
+    child.pid = 9999;
+    child.killed = false;
+    child.exitCode = null;
+    child.kill = () => { child.killed = true; child.exitCode = 0; };
+    return child;
+  };
+  const host = new HostManager(__filename, mockSpawn, {
+    SYREMOTE_TAILSCALE_CLI: 'C:\\SyRemote\\vendor\\tailscale\\tailscale.exe',
+    SYREMOTE_TAILSCALE_SOCKET: '\\\\.\\pipe\\SyRemote\\tailscaled',
+    SYREMOTE_TAILSCALED_EXE: 'C:\\SyRemote\\vendor\\tailscale\\tailscaled.exe',
+  });
+  const res = host.start();
+  assert.equal(res.started, true);
+  assert.equal(capturedOptions.env.SYREMOTE_TAILSCALE_CLI, 'C:\\SyRemote\\vendor\\tailscale\\tailscale.exe');
+  assert.equal(capturedOptions.env.SYREMOTE_TAILSCALE_SOCKET, '\\\\.\\pipe\\SyRemote\\tailscaled');
+  assert.equal(capturedOptions.env.SYREMOTE_TAILSCALED_EXE, 'C:\\SyRemote\\vendor\\tailscale\\tailscaled.exe');
+});

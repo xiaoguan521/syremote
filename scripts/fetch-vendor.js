@@ -18,9 +18,9 @@ const TAILSCALE_VERSION = '1.106.6';
 const TAILSCALE_URL = `https://pkgs.tailscale.com/stable/tailscale-setup-${TAILSCALE_VERSION}-amd64.msi`;
 const TAILSCALE_SHA256 = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b';
 
-const TAILREMOTE_VERSION = '2.4.0';
-const TAILREMOTE_URL = `https://github.com/LewisOrton/tailremote/releases/download/v${TAILREMOTE_VERSION}/TailRemote-windows-x64.zip`;
-const TAILREMOTE_SHA256 = '867fedf89a83e7e9f906d4d49406c1862885c2a6c01bf905266729f38850b4b7';
+const TAILREMOTE_VERSION = '2.4.0-syremote.1';
+const TAILREMOTE_URL = `https://github.com/xiaoguan521/tailremote/releases/download/v${TAILREMOTE_VERSION}/TailRemote-windows-x64.zip`;
+const TAILREMOTE_SHA256 = 'eb830ba3a0d9b3e58d8bfcbf6ec6a87b89e2b4e08774cc70f4a8e2afe3410c7e';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const VENDOR_DIR = path.join(ROOT_DIR, 'vendor');

@@ -12,9 +12,9 @@ $TailscaleVersion = '1.106.6'
 $TailscaleUrl     = "https://pkgs.tailscale.com/stable/tailscale-setup-$TailscaleVersion-amd64.msi"
 $TailscaleSha256  = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b'
 
-$TailRemoteVersion = '2.4.0'
-$TailRemoteUrl     = "https://github.com/LewisOrton/tailremote/releases/download/v$TailRemoteVersion/TailRemote-windows-x64.zip"
-$TailRemoteSha256  = '867fedf89a83e7e9f906d4d49406c1862885c2a6c01bf905266729f38850b4b7'
+$TailRemoteVersion = '2.4.0-syremote.1'
+$TailRemoteUrl     = "https://github.com/xiaoguan521/tailremote/releases/download/v$TailRemoteVersion/TailRemote-windows-x64.zip"
+$TailRemoteSha256  = 'eb830ba3a0d9b3e58d8bfcbf6ec6a87b89e2b4e08774cc70f4a8e2afe3410c7e'
 
 $root = Split-Path -Parent $PSScriptRoot
 $vendorDir = Join-Path $root 'vendor'

@@ -12,9 +12,10 @@ const { HOST_LOCAL_PORT } = require('./tailscale');
  * require it); the network daemon runs as a system service.
  */
 class HostManager {
-  constructor(hostExe, spawnImpl = spawn) {
+  constructor(hostExe, spawnImpl = spawn, extraEnv = null) {
     this.hostExe = hostExe;
-    this.spawnImpl = spawnImpl;
+    this.spawnImpl = spawnImpl || spawn;
+    this.extraEnv = extraEnv && typeof extraEnv === 'object' ? { ...extraEnv } : null;
     this.child = null;
     this.startedByUs = false;
   }
@@ -30,11 +31,13 @@ class HostManager {
     }
 
     try {
+      const env = this.extraEnv ? { ...process.env, ...this.extraEnv } : process.env;
       this.child = this.spawnImpl(this.hostExe, args, {
         cwd: path.dirname(this.hostExe),
         detached: false,
         stdio: 'ignore',
         windowsHide: true,
+        env,
       });
 
       this.startedByUs = true;
