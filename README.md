@@ -1,0 +1,42 @@
+# SyRemote
+
+把组网和远程桌面合并成一个应用：用户只装一个软件、只看一个界面、只更新一套。
+
+- 内置 Tailscale 守护进程（tailscaled，未改动，BSD-3），以独立系统服务运行，连接自建 Headscale 控制面
+- 内置 tailremote host（AGPL-3.0，见 LICENSE 与 NOTICE），被控端开箱即用
+- 设备列表、远程控制、出口节点都在同一个界面里，viewer 内嵌，不用开浏览器输地址和端口
+- Windows 先行，macOS / Linux 随后
+
+## 为什么合并
+
+tailremote + Tailscale 分开装的痛点：两个安装包、两次登录、两套更新、排障分不清是哪一层、地址带端口、设备发现依赖官方控制面假设。SyRemote 把这些收进一个产品：
+
+| | 分开装 | SyRemote |
+|---|---|---|
+| 安装 | Tailscale + tailremote 两个包 | 一个安装包，一次管理员确认 |
+| 入网 | 手动 `tailscale up --login-server …` | 界面里填控制服务器 + 预授权 key |
+| 入口 | `https://机器:7443` | 设备列表点一下，内嵌 viewer |
+| 发现 | 依赖 CertDomains，Headscale 下常失效 | 内置守护进程状态 + 双端口探活（443 优先，7443 兼容） |
+| 更新 | 两套，fork 版还会被官方更新覆盖 | 一套自己的更新通道 |
+
+## 架构一句话
+
+合并的是安装、界面、账号和更新，不是进程：组网守护进程以系统服务运行（Windows 服务 `SyRemoteNet`，独立 state 与 socket，不碰已有官方 Tailscale），tailremote host 在用户会话运行（采集与注入需要），外壳负责入网、设备发现和内嵌 viewer。详见 [docs/architecture.md](docs/architecture.md)。
+
+## 状态
+
+Windows MVP 骨架已落地：核心逻辑（状态解析、入网参数、双端口 serve、设备探活、服务定义、host 生命周期）有单元测试，Electron 外壳可打包 NSIS 安装包。下一步里程碑见 [docs/windows-mvp.md](docs/windows-mvp.md)，第一件事是在真 Windows 机器上验证内置守护进程服务与 Wintun 适配器。
+
+## 开发
+
+```bash
+npm test        # 核心逻辑单元测试（node:test，无需安装依赖）
+npm start       # 需要先 npm install（Electron 外壳）
+npm run dist:win  # Windows 上打包 NSIS 安装包
+```
+
+vendor 二进制（tailscaled / tailscale / wintun.dll / TailRemote.exe）不进 git，由 `scripts/fetch-vendor.ps1` 按锁定版本下载并校验哈希后放入 `vendor/`。
+
+## 许可证
+
+SyRemote 以 AGPL-3.0 发布（源于 tailremote）。内置 tailscaled 为 BSD-3-Clause，未改动分发。归属说明见 [NOTICE.md](NOTICE.md)。
