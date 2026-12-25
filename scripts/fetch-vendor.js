@@ -178,8 +178,7 @@ async function main() {
   console.log('Extracting TailRemote zip...');
   const zipAttempts = process.platform === 'win32'
     ? [
-        ['powershell.exe', ['-NoProfile', '-Command',
-          `Expand-Archive -LiteralPath '${trZipPath}' -DestinationPath '${trExtractDir}' -Force`]],
+        ['tar.exe', ['-xf', trZipPath, '-C', trExtractDir]],
         ['7z', ['x', '-y', `-o${trExtractDir}`, trZipPath]],
       ]
     : [

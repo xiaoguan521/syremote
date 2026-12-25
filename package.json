@@ -32,9 +32,6 @@
       ],
       "requestedExecutionLevel": "requireAdministrator",
       "icon": "build/icon.png"
-    },
-    "zip": {
-      "artifactName": "${productName}-${version}-win-x64.${ext}"
     }
   },
   "description": "One-app remote desktop: bundled Tailscale/Headscale networking + tailremote host/viewer. Windows first.",
@@ -53,5 +50,6 @@
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\""
   },
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "author": "xiaoguan521"
 }
