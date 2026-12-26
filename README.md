@@ -1,48 +1,41 @@
-# SyRemote
+# SyRemote (Rust + Tauri v2)
 
-把组网和远程桌面合并成一个应用：**便携版为主**，一个 exe 双击即用，不装软件、只看一个界面、只更新一套。
+把组网与远程桌面合并成**一个单文件便携包**：所有要参与的电脑都装这一个 `SyRemote-<version>-portable.exe`，双击入网，**谁控制谁靠本机开关和 Headscale ACL 定**。
 
-- 内置 Tailscale 守护进程（tailscaled，未改动，BSD-3），便携模式下随应用以子进程运行（需管理员权限建虚拟网卡，启动时一次 UAC），连接自建 Headscale 控制面；数据在 exe 旁的 `SyRemoteData` 目录，拷走 exe 带上这个目录即迁移
-- 内置 tailremote host（AGPL-3.0，见 LICENSE 与 NOTICE），被控端开箱即用
-- 设备列表、远程控制、出口节点都在同一个界面里，viewer 内嵌，不用开浏览器输地址和端口
-- Windows 先行，macOS / Linux 随后
+- **Rust + Tauri v2 原生外壳**：摆脱 Electron 臃肿运行时，体积大幅缩小、内存占用极低，使用系统原生 WebView2。
+- **内置独立组网守护进程**：打包锁定版本的 `tailscaled`（BSD-3-Clause）与 `tailscale` CLI，使用独立 Named Pipe（`\\.\pipe\SyRemote\tailscaled`）和 `SyRemoteData` 数据目录，不干扰系统已有官方 Tailscale。
+- **内置 TailRemote Host**：集成自维护的 [`xiaoguan521/tailremote`](https://github.com/xiaoguan521/tailremote)（已移除官方自动更新），通过本机开关与系统托盘随时一键启停被控服务。
+- **安全隔离的内嵌 Viewer**：远程桌面在独立 Tauri WebView 窗口打开，严格限制为已知 tailnet 设备的 `https`（443/7443）源，不开放任何 Tauri IPC 权限，不绕过 TLS 证书校验。
+- **系统托盘 + 自动更新**：常驻托盘快捷切换被控开关、刷新设备与检查更新；支持便携单文件版 SHA-256 校验原地自更新，以及 NSIS 安装版 Tauri Updater 自动更新。
+- **直连免流量 + 200 MB 中转额度**：P2P 直连不计费，DERP 中转累计达 200 MB 自动关闭远控并注销节点（可配合 Headscale `derp.quota` 服务端强制执行）。
 
-## 为什么合并
+## 使用流程
 
-tailremote + Tailscale 分开装的痛点：两个安装包、两次登录、两套更新、排障分不清是哪一层、地址带端口、设备发现依赖官方控制面假设。SyRemote 把这些收进一个产品：
+1. 所有参与电脑下载并运行同一份 `SyRemote-<version>-portable.exe`（首次启动一次 UAC 用于创建 `SyRemote` Wintun 虚拟网卡，数据保存在 exe 同级 `SyRemoteData` 目录）。
+2. 在「入网与更新」中粘贴 Headscale 电报机器人或微信龙虾生成的一次性邀请链接（自动解析服务器、Key、设备名），点击「加入网络」。
+3. 在每台电脑上通过顶栏胶囊或托盘菜单决定是否开启 **`允许被控`**，并结合 Headscale ACL 标签精细控制谁能控制谁（详见 [docs/acl-roles.md](docs/acl-roles.md)）。
 
-| | 分开装 | SyRemote |
-|---|---|---|
-| 安装 | Tailscale + tailremote 两个包 | 一个便携 exe，启动时一次 UAC；另有可选 NSIS 安装包（注册系统服务） |
-| 入网 | 手动 `tailscale up --login-server …` | 界面里填控制服务器 + 预授权 key |
-| 入口 | `https://机器:7443` | 设备列表点一下，内嵌 viewer |
-| 发现 | 依赖 CertDomains，Headscale 下常失效 | 内置守护进程状态 + 双端口探活（443 优先，7443 兼容） |
-| 更新 | 两套，fork 版还会被官方更新覆盖 | 一套自己的更新通道 |
-
-## 架构一句话
-
-合并的是分发、界面、账号和更新，不是进程：便携模式下组网守护进程是外壳的子进程（独立 state 与 socket，不碰已有官方 Tailscale，退出应用即停），可选安装包模式下以 Windows 服务 `SyRemoteNet` 常驻；tailremote host 在用户会话运行（采集与注入需要），外壳负责入网、设备发现和内嵌 viewer。详见 [docs/architecture.md](docs/architecture.md)。
-
-## 状态
-
-Windows MVP 已落地：核心逻辑（状态解析、入网参数、双端口 serve、设备探活、服务定义、host 生命周期）有单元测试，vendor 二进制锁定版本+哈希自动拉取，CI 打包便携 exe（主）与 NSIS 安装包（辅）。下一步里程碑见 [docs/windows-mvp.md](docs/windows-mvp.md)，第一件事是在真 Windows 机器上验证内置守护进程服务与 Wintun 适配器。
-
-## 开发与运行
+## 开发与构建
 
 ```bash
-npm install          # 安装 Electron 与打包依赖
-npm run fetch-vendor # 自动下载并校验锁定的 Tailscale & TailRemote 依赖二进制
-npm test             # 运行单元测试
-npm run check        # 代码语法检查与测试套件校验
-npm start            # 启动 Electron 应用外壳
-npm run dist:win     # 打包便携 exe + zip（主形态）
-npm run dist:installer # 打包 NSIS 安装包（可选，注册系统服务）
+# 1. 下载并校验锁定的 vendor 二进制（Tailscale 1.106.6 + TailRemote v2.5.0-syremote.2）
+npm run fetch-vendor
+
+# 2. 运行 Rust 单元测试与 Clippy 静态检查
+npm run check
+
+# 3. 安装 Tauri CLI 并打包（Windows）
+npm ci
+npm run build
+pwsh ./scripts/build-portable.ps1
 ```
 
-vendor 二进制（`tailscaled.exe` / `tailscale.exe` / `wintun.dll` / `TailRemote.exe`）按固定版本与 SHA-256 哈希校验下载，由 `scripts/fetch-vendor.js`（跨平台 Node.js）及 `scripts/fetch-vendor.ps1`（Windows PowerShell）负责提取和放置。
-
-SyRemote 0.1.2 使用我们 fork 的 **TailRemote v2.5.0-syremote.2**，保留内置 Tailscale 连接、443/7443 入口和关闭官方自动更新的适配。下载源为 [xiaoguan521/tailremote](https://github.com/xiaoguan521/tailremote/releases/tag/v2.5.0-syremote.2)；两个下载脚本同步固定同一发布包的 SHA-256。内置 Tailscale 使用官方 1.106.6 二进制。
+构建产物位于 `dist/`：
+- `SyRemote-<version>-portable.exe`（单文件便携版，主形态）
+- `SyRemote-<version>-windows-x64-portable.zip`（绿色解压版）
+- `SyRemote_<version>_x64-setup.exe`（可选 NSIS 安装版）
+- `SHA256SUMS.txt`（便携版自动更新校验清单）
 
 ## 许可证
 
-SyRemote 以 AGPL-3.0 发布（源于 tailremote）。内置 tailscaled 为 BSD-3-Clause，未改动分发。归属说明见 [NOTICE.md](NOTICE.md)。
+SyRemote 以 AGPL-3.0-only 发布（源于 tailremote）。内置 tailscaled 为 BSD-3-Clause，未改动分发。归属说明见 [NOTICE.md](NOTICE.md)。

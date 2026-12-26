@@ -1,0 +1,633 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use thiserror::Error;
+use url::Url;
+
+pub const HOST_LOCAL_PORT: u16 = 17581;
+pub const SERVE_PORTS: [u16; 2] = [443, 7443];
+
+#[derive(Debug, Error)]
+pub enum TailscaleError {
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error("unexpected tailscale status JSON: {0}")]
+    ParseStatus(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeInfo {
+    pub id: String,
+    pub host_name: String,
+    pub dns_name: String,
+    pub os: String,
+    pub online: bool,
+    pub active: bool,
+    pub ips: Vec<String>,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub relay: String,
+    pub cur_addr: String,
+    pub is_direct: bool,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub last_seen: String,
+    pub exit_node_option: bool,
+    pub exit_node: bool,
+    /// Authorized ACL tags on this node (e.g. "tag:relay-metered", "tag:host").
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleStatus {
+    pub backend_state: String,
+    pub self_node: Option<NodeInfo>,
+    pub peers: Vec<NodeInfo>,
+    pub cert_domains: Vec<String>,
+    pub health: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EnrollOptions {
+    #[serde(default)]
+    pub login_server: String,
+    #[serde(default)]
+    pub auth_key: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub exit_node: String,
+    #[serde(default)]
+    pub advertise_exit_node: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedEnroll {
+    pub login_server: String,
+    pub auth_key: String,
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub reachable: bool,
+    pub url: Option<String>,
+    pub status: u16,
+    pub info: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceEntry {
+    #[serde(flatten)]
+    pub node: NodeInfo,
+    pub probe: ProbeResult,
+}
+
+pub fn trim_dns_name(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawStatus {
+    #[serde(default)]
+    backend_state: String,
+    #[serde(rename = "Self")]
+    self_node: Option<RawNode>,
+    #[serde(default)]
+    peer: HashMap<String, RawNode>,
+    #[serde(default)]
+    cert_domains: Vec<String>,
+    #[serde(default)]
+    health: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RawNode {
+    #[serde(rename = "ID", default)]
+    id: String,
+    #[serde(default)]
+    host_name: String,
+    #[serde(rename = "DNSName", default)]
+    dns_name: String,
+    #[serde(rename = "OS", default)]
+    os: String,
+    #[serde(default)]
+    online: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(rename = "TailscaleIPs", default)]
+    tailscale_ips: Vec<String>,
+    #[serde(default)]
+    relay: String,
+    #[serde(default)]
+    cur_addr: String,
+    #[serde(default)]
+    rx_bytes: i64,
+    #[serde(default)]
+    tx_bytes: i64,
+    #[serde(default)]
+    last_seen: String,
+    #[serde(default)]
+    exit_node_option: bool,
+    #[serde(default)]
+    exit_node: bool,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+impl From<RawNode> for NodeInfo {
+    fn from(raw: RawNode) -> Self {
+        let dns_name = trim_dns_name(&raw.dns_name);
+        let ipv4 = raw
+            .tailscale_ips
+            .iter()
+            .find(|ip| ip.contains('.'))
+            .cloned()
+            .unwrap_or_default();
+        let ipv6 = raw
+            .tailscale_ips
+            .iter()
+            .find(|ip| ip.contains(':'))
+            .cloned()
+            .unwrap_or_default();
+        let cur_addr = raw.cur_addr.trim().to_string();
+        let relay = raw.relay.trim().to_string();
+        // In Tailscale status --json, Relay is the peer's home DERP region (often
+        // populated even on direct P2P links); CurAddr non-empty indicates direct UDP.
+        let is_direct = !cur_addr.is_empty();
+        let host_name = if !raw.host_name.trim().is_empty() {
+            raw.host_name.trim().to_string()
+        } else {
+            dns_name.split('.').next().unwrap_or_default().to_string()
+        };
+
+        Self {
+            id: raw.id,
+            host_name,
+            dns_name,
+            os: raw.os,
+            online: raw.online,
+            active: raw.active,
+            ips: raw.tailscale_ips,
+            ipv4,
+            ipv6,
+            relay,
+            cur_addr,
+            is_direct,
+            rx_bytes: u64::try_from(raw.rx_bytes).unwrap_or(0),
+            tx_bytes: u64::try_from(raw.tx_bytes).unwrap_or(0),
+            last_seen: raw.last_seen,
+            exit_node_option: raw.exit_node_option,
+            exit_node: raw.exit_node,
+            tags: raw.tags.unwrap_or_default(),
+        }
+    }
+}
+
+pub fn parse_status(json_str: &str) -> Result<TailscaleStatus, TailscaleError> {
+    let raw: RawStatus =
+        serde_json::from_str(json_str).map_err(|e| TailscaleError::ParseStatus(e.to_string()))?;
+
+    let mut peers: Vec<NodeInfo> = raw.peer.into_values().map(NodeInfo::from).collect();
+    peers.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then_with(|| a.host_name.to_lowercase().cmp(&b.host_name.to_lowercase()))
+    });
+
+    Ok(TailscaleStatus {
+        backend_state: raw.backend_state,
+        self_node: raw.self_node.map(NodeInfo::from),
+        peers,
+        cert_domains: raw.cert_domains,
+        health: raw.health,
+    })
+}
+
+pub fn device_urls(node: &NodeInfo) -> Vec<String> {
+    if node.dns_name.is_empty() {
+        return Vec::new();
+    }
+    SERVE_PORTS
+        .iter()
+        .map(|&port| {
+            if port == 443 {
+                format!("https://{}", node.dns_name)
+            } else {
+                format!("https://{}:{}", node.dns_name, port)
+            }
+        })
+        .collect()
+}
+
+pub fn is_valid_hostname(name: &str) -> bool {
+    if name.is_empty() || name.len() > 63 {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError> {
+    let login_server = opts.login_server.trim().trim_end_matches('/');
+    if !login_server.is_empty() {
+        let parsed = Url::parse(login_server)
+            .map_err(|_| TailscaleError::InvalidInput("loginServer must be a valid URL".into()))?;
+        if parsed.scheme() != "https" {
+            return Err(TailscaleError::InvalidInput(
+                "loginServer must use https".into(),
+            ));
+        }
+    }
+
+    let hostname = opts.hostname.trim();
+    if !hostname.is_empty() && !is_valid_hostname(hostname) {
+        return Err(TailscaleError::InvalidInput(
+            "hostname must be a single DNS label".into(),
+        ));
+    }
+
+    let mut args = vec![
+        "up".to_string(),
+        "--accept-dns=true".to_string(),
+        "--accept-routes=false".to_string(),
+    ];
+    if !login_server.is_empty() {
+        args.push(format!("--login-server={login_server}"));
+    }
+    let auth_key = opts.auth_key.trim();
+    if !auth_key.is_empty() {
+        args.push(format!("--auth-key={auth_key}"));
+    }
+    if !hostname.is_empty() {
+        args.push(format!("--hostname={hostname}"));
+    }
+    let exit_node = opts.exit_node.trim();
+    if !exit_node.is_empty() {
+        args.push(format!("--exit-node={exit_node}"));
+    }
+    if opts.advertise_exit_node {
+        args.push("--advertise-exit-node".to_string());
+    }
+    Ok(args)
+}
+
+pub fn redact_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .map(|arg| {
+            if arg.starts_with("--auth-key=") {
+                "--auth-key=***".to_string()
+            } else {
+                arg.clone()
+            }
+        })
+        .collect()
+}
+
+pub fn build_serve_args(port: u16) -> Result<Vec<String>, TailscaleError> {
+    if !SERVE_PORTS.contains(&port) {
+        return Err(TailscaleError::InvalidInput(format!(
+            "unsupported serve port {port}"
+        )));
+    }
+    Ok(vec![
+        "serve".to_string(),
+        "--bg".to_string(),
+        format!("--https={port}"),
+        format!("http://127.0.0.1:{HOST_LOCAL_PORT}"),
+    ])
+}
+
+pub fn build_serve_off_args(port: u16) -> Result<Vec<String>, TailscaleError> {
+    if !SERVE_PORTS.contains(&port) {
+        return Err(TailscaleError::InvalidInput(format!(
+            "unsupported serve port {port}"
+        )));
+    }
+    Ok(vec![
+        "serve".to_string(),
+        format!("--https={port}"),
+        "off".to_string(),
+    ])
+}
+
+pub fn build_set_exit_node_args(
+    target: &str,
+    allow_lan: bool,
+) -> Result<Vec<String>, TailscaleError> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(TailscaleError::InvalidInput(
+            "exit-node target must be a non-empty string".into(),
+        ));
+    }
+    let mut args = vec!["set".to_string(), format!("--exit-node={trimmed}")];
+    if allow_lan {
+        args.push("--exit-node-allow-lan-access=true".to_string());
+    }
+    Ok(args)
+}
+
+pub fn build_clear_exit_node_args() -> Vec<String> {
+    vec!["set".to_string(), "--exit-node=".to_string()]
+}
+
+pub fn build_advertise_exit_node_args(enabled: bool) -> Vec<String> {
+    vec![
+        "set".to_string(),
+        if enabled {
+            "--advertise-exit-node=true".to_string()
+        } else {
+            "--advertise-exit-node=false".to_string()
+        },
+    ]
+}
+
+pub fn build_down_args() -> Vec<String> {
+    vec!["down".to_string()]
+}
+
+pub fn build_logout_args() -> Vec<String> {
+    vec!["logout".to_string()]
+}
+
+/// Parses invite URLs (from Headscale key_issuer Telegram/WeChat bot), JSON snippets, or raw keys.
+pub fn parse_enroll_string(input: &str) -> Option<ParsedEnroll> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            let login_server = val
+                .get("loginServer")
+                .or_else(|| val.get("login_server"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let auth_key = val
+                .get("authKey")
+                .or_else(|| val.get("auth_key"))
+                .or_else(|| val.get("key"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let hostname = val
+                .get("hostname")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            return Some(ParsedEnroll {
+                login_server,
+                auth_key,
+                hostname,
+            });
+        }
+    }
+
+    // Also handle multi-line Telegram/WeChat bot replies by extracting the first https://...?key=... URL.
+    let candidate = trimmed
+        .split_whitespace()
+        .find(|tok| {
+            let lower = tok.to_ascii_lowercase();
+            (lower.starts_with("https://") || lower.starts_with("http://"))
+                && (lower.contains("key=") || lower.contains("authkey=") || lower.contains("auth_key="))
+        })
+        .unwrap_or(trimmed);
+
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        if let Ok(parsed) = Url::parse(candidate) {
+            let mut auth_key = String::new();
+            let mut hostname = String::new();
+            for (k, v) in parsed.query_pairs() {
+                match k.as_ref() {
+                    "key" | "authkey" | "auth_key" if auth_key.is_empty() => {
+                        auth_key = v.trim().to_string();
+                    }
+                    "hostname" if hostname.is_empty() => {
+                        hostname = v.trim().to_string();
+                    }
+                    _ => {}
+                }
+            }
+            let origin = parsed.origin().ascii_serialization();
+            return Some(ParsedEnroll {
+                login_server: if origin == "null" {
+                    String::new()
+                } else {
+                    origin
+                },
+                auth_key,
+                hostname,
+            });
+        }
+    }
+
+    Some(ParsedEnroll {
+        login_server: String::new(),
+        auth_key: trimmed.to_string(),
+        hostname: String::new(),
+    })
+}
+
+/// Validates a viewer URL before opening it in an isolated WebView window.
+/// Enforces https, MagicDNS hostname, port 443/7443 only, no credentials, and known tailnet peer allowlist.
+pub fn validate_viewer_url(
+    input: &str,
+    allowed_hosts: Option<&HashSet<String>>,
+) -> Result<Url, TailscaleError> {
+    let mut parsed =
+        Url::parse(input).map_err(|_| TailscaleError::InvalidInput("invalid viewer URL".into()))?;
+    if parsed.scheme() != "https" {
+        return Err(TailscaleError::InvalidInput(
+            "viewer URL must use https".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(TailscaleError::InvalidInput(
+            "viewer URL must not carry credentials".into(),
+        ));
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 && port != 7443 {
+            return Err(TailscaleError::InvalidInput(
+                "viewer URL port must be 443 or 7443".into(),
+            ));
+        }
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| TailscaleError::InvalidInput("viewer URL host is missing".into()))?
+        .to_ascii_lowercase();
+    if !is_valid_magic_dns_host(&host) {
+        return Err(TailscaleError::InvalidInput(
+            "viewer URL host must be a MagicDNS name".into(),
+        ));
+    }
+    if let Some(allowed) = allowed_hosts {
+        let normalized_allowed: HashSet<String> = allowed
+            .iter()
+            .map(|h| trim_dns_name(h).to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if !normalized_allowed.contains(&host) {
+            return Err(TailscaleError::InvalidInput(
+                "viewer URL host is not a known tailnet device".into(),
+            ));
+        }
+    }
+    parsed.set_fragment(None);
+    Ok(parsed)
+}
+
+fn is_valid_magic_dns_host(host: &str) -> bool {
+    if !host.contains('.') {
+        return false;
+    }
+    host.split('.').all(is_valid_hostname)
+}
+
+/// Probes a peer's `/api/device` endpoint on 443 first, then 7443.
+pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Duration) -> ProbeResult {
+    let urls = device_urls(node);
+    for base in &urls {
+        let target = format!("{base}/api/device");
+        if let Ok(resp) = client.get(&target).timeout(timeout).send().await {
+            let status = resp.status().as_u16();
+            if resp.status().is_success() || status == 401 {
+                let info = resp.json::<Value>().await.ok();
+                return ProbeResult {
+                    reachable: true,
+                    url: Some(base.clone()),
+                    status,
+                    info,
+                };
+            }
+        }
+    }
+    ProbeResult {
+        reachable: false,
+        url: urls.into_iter().next(),
+        status: 0,
+        info: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_status_with_direct_and_relay_and_tags() {
+        let raw = r#"{
+            "BackendState": "Running",
+            "Self": {
+                "ID": "self-1",
+                "HostName": "my-pc",
+                "DNSName": "my-pc.tailnet.yosyou.com.",
+                "OS": "windows",
+                "Online": true,
+                "TailscaleIPs": ["100.64.0.1"],
+                "Tags": ["tag:admin", "tag:relay-metered"]
+            },
+            "Peer": {
+                "k1": {
+                    "ID": "peer-direct",
+                    "HostName": "office",
+                    "DNSName": "office.tailnet.yosyou.com.",
+                    "OS": "windows",
+                    "Online": true,
+                    "Active": true,
+                    "TailscaleIPs": ["100.64.0.2"],
+                    "Relay": "hkg",
+                    "CurAddr": "1.2.3.4:41641",
+                    "RxBytes": 1000,
+                    "TxBytes": 2000,
+                    "Tags": ["tag:host"]
+                },
+                "k2": {
+                    "ID": "peer-relay",
+                    "HostName": "laptop",
+                    "DNSName": "laptop.tailnet.yosyou.com.",
+                    "OS": "windows",
+                    "Online": true,
+                    "Active": true,
+                    "TailscaleIPs": ["100.64.0.3"],
+                    "Relay": "hkg",
+                    "CurAddr": "",
+                    "RxBytes": 500,
+                    "TxBytes": 500
+                }
+            }
+        }"#;
+
+        let st = parse_status(raw).unwrap();
+        assert_eq!(st.backend_state, "Running");
+        let me = st.self_node.unwrap();
+        assert_eq!(me.dns_name, "my-pc.tailnet.yosyou.com");
+        assert_eq!(me.tags, vec!["tag:admin", "tag:relay-metered"]);
+        assert_eq!(st.peers.len(), 2);
+
+        let laptop = st.peers.iter().find(|p| p.id == "peer-relay").unwrap();
+        assert!(!laptop.is_direct);
+        let office = st.peers.iter().find(|p| p.id == "peer-direct").unwrap();
+        assert!(office.is_direct);
+        assert_eq!(office.tags, vec!["tag:host"]);
+    }
+
+    #[test]
+    fn parses_telegram_bot_reply_and_invite_url() {
+        let msg = "已生成一次性短期入网凭证：\nhttps://tail.201807.xyz?hostname=alice-pc&key=hskey-auth-abc123\n有效期：15m";
+        let parsed = parse_enroll_string(msg).unwrap();
+        assert_eq!(parsed.login_server, "https://tail.201807.xyz");
+        assert_eq!(parsed.auth_key, "hskey-auth-abc123");
+        assert_eq!(parsed.hostname, "alice-pc");
+    }
+
+    #[test]
+    fn validates_viewer_url_strictly() {
+        let mut allowed = HashSet::new();
+        allowed.insert("office.tailnet.yosyou.com".to_string());
+
+        assert!(validate_viewer_url("https://office.tailnet.yosyou.com", Some(&allowed)).is_ok());
+        assert!(validate_viewer_url("https://office.tailnet.yosyou.com:7443", Some(&allowed)).is_ok());
+        assert!(validate_viewer_url("http://office.tailnet.yosyou.com", Some(&allowed)).is_err());
+        assert!(validate_viewer_url("https://office.tailnet.yosyou.com:8080", Some(&allowed)).is_err());
+        assert!(validate_viewer_url("https://evil.example.com", Some(&allowed)).is_err());
+        assert!(validate_viewer_url("https://user:pass@office.tailnet.yosyou.com", Some(&allowed)).is_err());
+    }
+
+    #[test]
+    fn redacts_auth_key_in_args() {
+        let args = build_up_args(&EnrollOptions {
+            login_server: "https://tail.201807.xyz".into(),
+            auth_key: "hskey-auth-secret".into(),
+            hostname: "work-pc".into(),
+            exit_node: String::new(),
+            advertise_exit_node: false,
+        })
+        .unwrap();
+        let redacted = redact_args(&args);
+        assert!(redacted.iter().any(|a| a == "--auth-key=***"));
+        assert!(!redacted.iter().any(|a| a.contains("secret")));
+    }
+}

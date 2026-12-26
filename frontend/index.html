@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>SyRemote — 组网与远程桌面</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Top Header Bar -->
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="20" height="14" x="2" y="3" rx="2"/>
+            <line x1="8" x2="16" y1="21" y2="21"/>
+            <line x1="12" x2="12" y1="17" y2="21"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>SyRemote</h1>
+            <span class="version-chip" id="header-version-chip">v0.2.0</span>
+          </div>
+          <div class="status-summary" id="header-status">
+            <span class="status-dot dot-gray" id="header-dot"></span>
+            <span id="header-status-text">正在检查网络...</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="应用导航">
+        <button type="button" class="nav-tab active" data-tab="tab-devices" role="tab" aria-selected="true" aria-controls="tab-devices">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          设备列表
+          <span class="badge" id="online-count">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="tab-local" role="tab" aria-selected="false" aria-controls="tab-local">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+          本机与权限
+        </button>
+        <button type="button" class="nav-tab" data-tab="tab-network" role="tab" aria-selected="false" aria-controls="tab-network">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" x2="22" y1="12" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          入网与更新
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" id="header-host-btn" class="host-quick-pill" title="点击快速切换是否允许其他设备控制本机（谁控制谁由本开关 + Headscale ACL 共同决定）" aria-pressed="true">
+          <span class="host-pill-dot" id="header-host-dot"></span>
+          <span id="header-host-label">允许被控</span>
+        </button>
+        <span id="header-quota-pill" class="quota-pill" title="直连 P2P 不计流量；DERP 中转达 200 MB 自动注销">中转 0 B / 200 MB</span>
+        <button type="button" id="refresh-btn" class="icon-btn" title="立即刷新 (Ctrl+R)" aria-label="立即刷新">
+          <svg id="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Container -->
+    <main class="app-main">
+      <!-- Quota Expired Alert Banner -->
+      <aside id="quota-expired-alert" class="alert-banner alert-danger hidden" role="alert">
+        <div class="alert-content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+          <span id="quota-expired-msg">中转流量已达 200 MB 上限，本机已自动注销退出网络。请重新申请预授权 Key 入网（直连不计入额度）。</span>
+        </div>
+        <button type="button" id="btn-go-reenroll" class="btn btn-sm btn-danger">重新入网</button>
+      </aside>
+
+      <!-- Service Alert Banner -->
+      <aside id="service-alert" class="alert-banner alert-warning hidden" role="alert">
+        <div class="alert-content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span id="service-alert-msg">内置网络守护进程服务未启动</span>
+        </div>
+        <button type="button" id="btn-start-service" class="btn btn-sm btn-outline">启动网络服务</button>
+      </aside>
+
+      <!-- Update Available Banner -->
+      <aside id="update-banner" class="alert-banner alert-info hidden" role="status">
+        <div class="alert-content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+          <span id="update-banner-msg">发现新版本可更新</span>
+        </div>
+        <button type="button" id="btn-banner-update" class="btn btn-sm btn-primary">前往更新</button>
+      </aside>
+
+      <!-- TAB 1: Devices List -->
+      <section id="tab-devices" class="tab-panel active" role="tabpanel">
+        <div class="panel-header">
+          <div class="search-box">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
+            <input type="text" id="device-search" placeholder="搜索设备名称、IP、ACL 标签、系统..." aria-label="搜索设备" />
+          </div>
+          <div class="filter-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="filter-online-only" /> 仅看在线
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="filter-controllable-only" /> 仅看可控制
+            </label>
+          </div>
+        </div>
+
+        <div id="devices-container" class="devices-grid">
+          <div class="loading-state">
+            <div class="spinner"></div>
+            <p>正在扫描网络中的设备与远程桌面服务...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Local Node, Host Switch & ACL Roles -->
+      <section id="tab-local" class="tab-panel" role="tabpanel">
+        <div class="cards-grid">
+          <!-- Card: My Identity & ACL Tags -->
+          <article class="card">
+            <div class="card-header">
+              <h2>本机标识与 ACL 标签</h2>
+              <span class="badge" id="my-backend-badge">已连接</span>
+            </div>
+            <div class="card-body">
+              <div class="info-row">
+                <span class="info-label">计算机名称</span>
+                <span class="info-val" id="my-hostname">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Tailscale IPv4</span>
+                <div class="inline-copy-group">
+                  <span class="info-val code-val" id="my-ipv4">-</span>
+                  <button type="button" class="btn-copy" id="btn-copy-ip" title="复制 IP" aria-label="复制 IP">复制</button>
+                </div>
+              </div>
+              <div class="info-row">
+                <span class="info-label">MagicDNS 域名</span>
+                <span class="info-val code-val" id="my-dns">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">当前控制服务器</span>
+                <span class="info-val" id="my-login-server">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">本机 ACL 标签</span>
+                <div class="tag-list-inline" id="my-acl-tags">
+                  <span class="muted small">无标签 (用户归属)</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Remote Desktop Host Switch -->
+          <article class="card">
+            <div class="card-header">
+              <h2>远程被控开关 (谁控制谁由开关 + ACL 决定)</h2>
+              <span class="status-pill pill-green" id="my-host-pill">运行中</span>
+            </div>
+            <div class="card-body">
+              <p class="muted">所有电脑都装同一份 SyRemote 便携包：开启此开关并经 Headscale ACL 放行后可被远程控制；关闭此开关则本机仅作为主控端，拒绝一切远程接入。</p>
+
+              <div class="setting-toggle-row">
+                <div>
+                  <strong>允许其他设备远程控制本机</strong>
+                  <p class="muted small">开启后运行内置 TailRemote Host 并通过 Serve 443/7443 暴露给 ACL 允许的对端</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-host" checked />
+                  <span class="slider round"></span>
+                </label>
+              </div>
+
+              <div class="share-url-box" id="my-share-box">
+                <span class="info-label">本机远程控制地址 (Serve 443/7443)：</span>
+                <div class="url-copy-row">
+                  <input type="text" id="my-remote-url" readonly value="" placeholder="入网且开启被控后生成专属链接" />
+                  <button type="button" id="btn-copy-url" class="btn btn-primary btn-sm">复制链接</button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Exit Node -->
+          <article class="card">
+            <div class="card-header">
+              <h2>出口节点 (Exit Node)</h2>
+            </div>
+            <div class="card-body">
+              <div class="setting-toggle-row">
+                <div>
+                  <strong>将本机广播为出口节点</strong>
+                  <p class="muted small">允许网络内 ACL 授权的其他设备通过本机网络访问互联网</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-advertise-exit" />
+                  <span class="slider round"></span>
+                </label>
+              </div>
+              <div class="current-exit-status" id="current-exit-status">
+                <span class="info-label">当前出口节点路由：</span>
+                <span id="active-exit-node-label" class="muted">未启用（直接通过本地网络上网）</span>
+                <button type="button" id="btn-clear-exit" class="btn btn-sm btn-ghost hidden">取消出口节点</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: Relay Traffic Quota -->
+          <article class="card">
+            <div class="card-header">
+              <h2>中转流量额度 (直连免流量)</h2>
+              <span class="badge tag-online" id="quota-status-badge">正常</span>
+            </div>
+            <div class="card-body">
+              <p class="muted small">P2P 直连流量不计入额度；经 DERP 中转累计达到上限后自动注销节点，需通过电报机器人或微信龙虾重新获取一次性 Key 入网。</p>
+              <div class="quota-bar-wrap">
+                <div class="quota-stats-row">
+                  <span id="quota-used-label" class="code-val">0 B / 200.0 MB</span>
+                  <span id="quota-percent-label" class="muted small">0%</span>
+                </div>
+                <div class="quota-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="quota-progress-track">
+                  <div class="quota-bar-fill" id="quota-bar-fill" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="info-row">
+                <span class="info-label">剩余中转额度</span>
+                <span class="info-val code-val" id="quota-remaining-label">200.0 MB</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">已免计直连流量 (P2P)</span>
+                <span class="info-val code-val" id="quota-direct-label">0 B (免费 ∞)</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: Network Enrollment & Auto-Updater -->
+      <section id="tab-network" class="tab-panel" role="tabpanel">
+        <div class="cards-grid">
+          <!-- Card: Join / Reconnect -->
+          <article class="card">
+            <div class="card-header">
+              <h2>加入网络 / 重新入网</h2>
+            </div>
+            <div class="card-body">
+              <p class="muted">直接粘贴电报机器人或微信龙虾下发的一次性入网链接，将自动识别服务器、Key 与设备名。</p>
+
+              <div class="form-group">
+                <label for="input-login-server">控制服务器地址 (Headscale URL，留空使用官方)</label>
+                <input id="input-login-server" type="url" placeholder="https://tail.201807.xyz" />
+              </div>
+
+              <div class="form-group">
+                <div class="label-with-action">
+                  <label for="input-auth-key">预授权 Key 或一次性邀请链接</label>
+                  <button type="button" id="btn-smart-paste" class="btn-link small">从剪贴板智能解析</button>
+                </div>
+                <div class="input-with-icon">
+                  <input id="input-auth-key" type="password" autocomplete="off" placeholder="粘贴 https://...?key=hskey-auth-... 或直接粘贴 Key" />
+                  <button type="button" id="btn-toggle-eye" class="icon-suffix-btn" title="显示/隐藏 Key" aria-label="显示或隐藏 Key">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <span class="form-hint">Key 仅用于一次性入网注册，绝不写入配置文件。</span>
+              </div>
+
+              <div class="form-group">
+                <label for="input-hostname">本机节点名称 (Hostname，英文与数字)</label>
+                <input id="input-hostname" type="text" placeholder="例如：work-laptop" />
+              </div>
+
+              <div class="form-actions">
+                <button type="button" id="btn-enroll" class="btn btn-primary">加入网络</button>
+                <span id="enroll-feedback" class="status-feedback"></span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card: App Info & Auto-Update -->
+          <article class="card">
+            <div class="card-header">
+              <h2>应用版本与自动更新</h2>
+              <span class="badge" id="app-mode-badge">便携模式</span>
+            </div>
+            <div class="card-body">
+              <div class="info-row">
+                <span class="info-label">当前版本</span>
+                <span class="info-val code-val" id="app-version-val">v0.2.0</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">数据目录 (可随身迁移)</span>
+                <span class="info-val code-val" id="app-data-dir">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">更新状态</span>
+                <span class="info-val" id="update-status-text">尚未检查</span>
+              </div>
+
+              <div class="form-actions">
+                <button type="button" id="btn-check-update" class="btn btn-outline">检查更新</button>
+                <button type="button" id="btn-install-update" class="btn btn-primary hidden">下载并更新</button>
+              </div>
+              <p class="form-hint" id="update-notes-hint">便携单文件版自动下载并强制校验 SHA-256 哈希后原地替换重启；安装版通过 Tauri Updater 签名更新。</p>
+            </div>
+          </article>
+
+          <!-- Card: Network Management -->
+          <article class="card">
+            <div class="card-header">
+              <h2>网络连接管理</h2>
+            </div>
+            <div class="card-body">
+              <p class="muted">如需临时暂停组网或切换账号，可在下方操作：</p>
+              <div class="action-buttons-stack">
+                <div class="action-item">
+                  <div>
+                    <strong>断开网络连接 (Disconnect)</strong>
+                    <p class="muted small">暂停组网连接，保留本机认证信息，可随时重新连接</p>
+                  </div>
+                  <button type="button" id="btn-disconnect" class="btn btn-outline">断开连接</button>
+                </div>
+
+                <div class="action-item danger-item">
+                  <div>
+                    <strong>退出当前网络 (Logout)</strong>
+                    <p class="muted small">注销本机在控制面的注册凭据，清空入网会话</p>
+                  </div>
+                  <button type="button" id="btn-logout" class="btn btn-danger">退出网络</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native Modal Confirmation Dialog (Modern Web Guidance) -->
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
+    <h1 id="confirm-title">确认操作</h1>
+    <p id="confirm-message" class="muted"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn btn-outline" autofocus>取消</button>
+      <button value="confirm" id="confirm-ok-btn" class="btn btn-danger">确定</button>
+    </form>
+  </dialog>
+
+  <!-- Persistent Toast Region using popover="manual" + ARIA live fallback -->
+  <div role="region" aria-label="通知" class="toast-region">
+    <div id="toast" class="toast" popover="manual">
+      <span id="toast-text"></span>
+      <button type="button" id="toast-close" class="toast-close-btn" popovertarget="toast" popovertargetaction="hide" aria-label="关闭通知">×</button>
+    </div>
+  </div>
+  <div id="sr-live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

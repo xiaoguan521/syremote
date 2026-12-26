@@ -1,0 +1,275 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const SERVICE_NAME: &str = "SyRemoteNet";
+pub const SOCKET_PIPE: &str = r"\\.\pipe\SyRemote\tailscaled";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppPaths {
+    pub is_portable: bool,
+    pub portable_exe: Option<PathBuf>,
+    pub vendor_dir: PathBuf,
+    pub tailscaled: PathBuf,
+    pub tailscale_cli: PathBuf,
+    pub wintun: PathBuf,
+    pub host_exe: PathBuf,
+    pub data_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub config_file: PathBuf,
+    pub quota_file: PathBuf,
+    pub log_file: PathBuf,
+}
+
+impl AppPaths {
+    pub fn resolve(resource_dir: Option<&Path>, fallback_app_data: &Path) -> Self {
+        let exe_path = std::env::current_exe().ok();
+        let exe_dir = exe_path.as_deref().and_then(Path::parent);
+
+        let portable_dir_env = std::env::var_os("SYREMOTE_PORTABLE_DIR")
+            .or_else(|| std::env::var_os("PORTABLE_EXECUTABLE_DIR"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+
+        let portable_exe = std::env::var_os("SYREMOTE_PORTABLE_EXE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+
+        let vendor_dir = resolve_vendor_dir(exe_dir, resource_dir);
+
+        let (is_portable, data_dir) = if let Some(pdir) = portable_dir_env {
+            let candidate = pdir.join("SyRemoteData");
+            if ensure_writable_dir(&candidate) {
+                (true, candidate)
+            } else {
+                (true, fallback_local_data(fallback_app_data))
+            }
+        } else if is_portable_folder(exe_dir) {
+            let candidate = exe_dir.unwrap().join("SyRemoteData");
+            if ensure_writable_dir(&candidate) {
+                (true, candidate)
+            } else {
+                (true, fallback_local_data(fallback_app_data))
+            }
+        } else {
+            #[cfg(target_os = "windows")]
+            {
+                let program_data = std::env::var_os("ProgramData")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+                let candidate = program_data.join("SyRemote");
+                if ensure_writable_dir(&candidate) {
+                    (false, candidate)
+                } else {
+                    (false, fallback_local_data(fallback_app_data))
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                (false, fallback_app_data.to_path_buf())
+            }
+        };
+
+        Self::from_roots(is_portable, portable_exe, vendor_dir, data_dir)
+    }
+
+    pub fn from_roots(
+        is_portable: bool,
+        portable_exe: Option<PathBuf>,
+        vendor_dir: PathBuf,
+        data_dir: PathBuf,
+    ) -> Self {
+        let ts_dir = vendor_dir.join("tailscale");
+        let tr_dir = vendor_dir.join("tailremote");
+
+        #[cfg(target_os = "windows")]
+        let (tailscaled_name, cli_name, host_name) =
+            ("tailscaled.exe", "tailscale.exe", "TailRemote.exe");
+        #[cfg(not(target_os = "windows"))]
+        let (tailscaled_name, cli_name, host_name) = ("tailscaled", "tailscale", "tailremote");
+
+        Self {
+            is_portable,
+            portable_exe,
+            tailscaled: ts_dir.join(tailscaled_name),
+            tailscale_cli: ts_dir.join(cli_name),
+            wintun: ts_dir.join("wintun.dll"),
+            host_exe: tr_dir.join(host_name),
+            vendor_dir,
+            state_dir: data_dir.join("state"),
+            config_file: data_dir.join("config.json"),
+            quota_file: data_dir.join("quota.json"),
+            log_file: data_dir.join("logs").join("tailscaled.log"),
+            data_dir,
+        }
+    }
+
+    pub fn socket_path(&self) -> String {
+        #[cfg(target_os = "windows")]
+        {
+            SOCKET_PIPE.to_string()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.state_dir
+                .join("tailscaled.sock")
+                .to_string_lossy()
+                .to_string()
+        }
+    }
+
+    pub fn cli_socket_args(&self) -> Vec<String> {
+        vec![format!("--socket={}", self.socket_path())]
+    }
+
+    pub fn tailscaled_args(&self) -> Vec<String> {
+        let state_file = self.state_dir.join("tailscaled.state");
+        vec![
+            format!("--state={}", state_file.to_string_lossy()),
+            format!("--socket={}", self.socket_path()),
+            "--tun=SyRemote".to_string(),
+        ]
+    }
+
+    pub fn has_existing_state(&self, configured_login_server: &str) -> bool {
+        let state_file = self.state_dir.join("tailscaled.state");
+        if let Ok(meta) = fs::metadata(&state_file) {
+            if meta.len() > 0 {
+                return true;
+            }
+        }
+        !configured_login_server.trim().is_empty()
+    }
+}
+
+fn resolve_vendor_dir(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("vendor"));
+    }
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("vendor"));
+        candidates.push(res.join("_up_").join("vendor"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("vendor"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("vendor"));
+        }
+    }
+    for candidate in &candidates {
+        if candidate.is_dir() {
+            return candidate.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("vendor"))
+}
+
+fn is_portable_folder(exe_dir: Option<&Path>) -> bool {
+    let Some(dir) = exe_dir else {
+        return false;
+    };
+    let has_marker = dir.join("SyRemote.portable").exists();
+    #[cfg(target_os = "windows")]
+    {
+        if has_marker {
+            return true;
+        }
+        let lower = dir.to_string_lossy().to_ascii_lowercase();
+        let in_program_files = lower.contains(r"\program files");
+        !in_program_files && dir.join("vendor").is_dir()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        has_marker
+    }
+}
+
+fn fallback_local_data(fallback_app_data: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("SyRemoteData"))
+            .unwrap_or_else(|| fallback_app_data.to_path_buf())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        fallback_app_data.to_path_buf()
+    }
+}
+
+fn ensure_writable_dir(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".syremote_write_probe");
+    if fs::write(&probe, b"ok").is_ok() {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn build_service_query_args() -> Vec<String> {
+    vec!["query".to_string(), SERVICE_NAME.to_string()]
+}
+
+pub fn parse_service_status(output: &str) -> String {
+    if output.trim().is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    let upper = output.to_ascii_uppercase();
+    if upper.contains("FAILED 1060") || upper.contains("DOES NOT EXIST") {
+        return "NOT_INSTALLED".to_string();
+    }
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_uppercase().starts_with("STATE") {
+            if let Some(after_colon) = trimmed.split(':').nth(1) {
+                let parts: Vec<&str> = after_colon.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    return parts[1].to_ascii_uppercase();
+                }
+            }
+        }
+    }
+    "UNKNOWN".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_sc_query_output() {
+        let running = "SERVICE_NAME: SyRemoteNet\n        TYPE : 10 WIN32_OWN_PROCESS\n        STATE : 4 RUNNING\n";
+        assert_eq!(parse_service_status(running), "RUNNING");
+
+        let stopped = "        STATE              : 1  STOPPED \n";
+        assert_eq!(parse_service_status(stopped), "STOPPED");
+
+        let missing = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\nThe specified service does not exist as an installed service.";
+        assert_eq!(parse_service_status(missing), "NOT_INSTALLED");
+    }
+
+    #[test]
+    fn builds_expected_tailscaled_args() {
+        let paths = AppPaths::from_roots(
+            true,
+            None,
+            PathBuf::from("/app/vendor"),
+            PathBuf::from("/app/SyRemoteData"),
+        );
+        let args = paths.tailscaled_args();
+        assert_eq!(args.len(), 3);
+        assert!(args[0].starts_with("--state="));
+        assert!(args[0].ends_with("tailscaled.state"));
+        assert!(args[1].starts_with("--socket="));
+        assert_eq!(args[2], "--tun=SyRemote");
+    }
+}

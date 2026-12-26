@@ -1,0 +1,1242 @@
+pub mod core;
+
+use crate::core::config::SyRemoteConfig;
+use crate::core::host::{host_health_check, HostManager};
+use crate::core::quota::{resolve_relay_limit_bytes, QuotaSnapshot, RelayQuotaTracker};
+use crate::core::service::{build_service_query_args, parse_service_status, AppPaths};
+use crate::core::tailscale::{
+    build_advertise_exit_node_args, build_clear_exit_node_args, build_down_args,
+    build_logout_args, build_serve_args, build_serve_off_args, build_set_exit_node_args,
+    build_up_args, device_urls, parse_enroll_string, parse_status, probe_device, redact_args,
+    validate_viewer_url, DeviceEntry, EnrollOptions, ParsedEnroll, ProbeResult, TailscaleStatus,
+};
+use crate::core::updater::{
+    check_github_release, download_verified_portable_update, launch_windows_portable_swap,
+    UpdateCheckResult, DEFAULT_RELEASES_API,
+};
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+struct AppState {
+    paths: AppPaths,
+    http_client: reqwest::Client,
+    config: Mutex<SyRemoteConfig>,
+    quota: Mutex<RelayQuotaTracker>,
+    host: Mutex<HostManager>,
+    daemon_child: Mutex<Option<Child>>,
+    last_daemon_hint: Mutex<String>,
+    known_peer_hosts: Mutex<HashSet<String>>,
+    tray_host_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    is_quitting: AtomicBool,
+    quota_expiry_in_flight: AtomicBool,
+    viewer_counter: AtomicU64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppMeta {
+    version: String,
+    is_portable: bool,
+    portable_exe: String,
+    data_dir: String,
+    platform: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceStartResult {
+    success: bool,
+    status: String,
+    mode: String,
+    reason: String,
+    hint: String,
+    log_tail: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusResponse {
+    ok: bool,
+    data: Option<TailscaleStatus>,
+    error: Option<String>,
+    host_healthy: bool,
+    service_status: String,
+    daemon_hint: String,
+    self_urls: Vec<String>,
+    quota: QuotaSnapshot,
+    config: SyRemoteConfig,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicesResponse {
+    ok: bool,
+    status: Option<TailscaleStatus>,
+    devices: Vec<DeviceEntry>,
+    error: Option<String>,
+    host_healthy: bool,
+    service_status: String,
+    daemon_hint: String,
+    quota: QuotaSnapshot,
+    self_urls: Vec<String>,
+    config: SyRemoteConfig,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ConfigPatch {
+    login_server: Option<String>,
+    hostname: Option<String>,
+    host_enabled: Option<bool>,
+    exit_node: Option<String>,
+    advertise_exit_node: Option<bool>,
+    auto_check_updates: Option<bool>,
+    theme: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenDeviceResult {
+    opened: bool,
+    url: String,
+    label: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallUpdateResult {
+    started: bool,
+    mode: String,
+    message: String,
+}
+
+impl AppState {
+    fn cli_path(&self) -> String {
+        if self.paths.tailscale_cli.is_file() {
+            self.paths.tailscale_cli.to_string_lossy().to_string()
+        } else if cfg!(target_os = "windows") {
+            "tailscale.exe".to_string()
+        } else {
+            "tailscale".to_string()
+        }
+    }
+
+    async fn run_cli(&self, args: Vec<String>, timeout: Duration) -> Result<String, String> {
+        let mut full_args = self.paths.cli_socket_args();
+        full_args.extend(args);
+        let cli = self.cli_path();
+
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.args(&full_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = tokio::time::timeout(timeout, cmd.output())
+            .await
+            .map_err(|_| {
+                format!(
+                    "tailscale command timed out: {}",
+                    redact_args(&full_args).join(" ")
+                )
+            })?
+            .map_err(|e| {
+                format!(
+                    "failed to run {}: {} ({})",
+                    cli,
+                    e,
+                    redact_args(&full_args).join(" ")
+                )
+            })?;
+
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!(
+                "tailscale exited with {}: {}\n{}",
+                output.status,
+                redact_args(&full_args).join(" "),
+                stderr.trim()
+            ))
+        }
+    }
+
+    fn is_daemon_running(&self) -> bool {
+        let mut guard = self.daemon_child.lock().unwrap();
+        if let Some(child) = guard.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(_)) | Err(_) => {
+                    *guard = None;
+                }
+            }
+        }
+        false
+    }
+
+    async fn get_service_status(&self) -> String {
+        if self.is_daemon_running() {
+            return "RUNNING".to_string();
+        }
+        if !cfg!(target_os = "windows") {
+            return "NOT_APPLICABLE".to_string();
+        }
+        let mut cmd = tokio::process::Command::new("sc.exe");
+        cmd.args(build_service_query_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+            Ok(Ok(out)) => {
+                let text = if !out.stdout.is_empty() {
+                    String::from_utf8_lossy(&out.stdout).to_string()
+                } else {
+                    String::from_utf8_lossy(&out.stderr).to_string()
+                };
+                parse_service_status(&text)
+            }
+            _ => "UNKNOWN".to_string(),
+        }
+    }
+
+    fn log_tail(&self, lines: usize) -> String {
+        match fs::read_to_string(&self.paths.log_file) {
+            Ok(content) => {
+                let all: Vec<&str> = content.lines().collect();
+                let start = all.len().saturating_sub(lines);
+                all[start..].join("\n")
+            }
+            Err(_) => String::new(),
+        }
+    }
+
+    async fn start_daemon_directly(&self) -> ServiceStartResult {
+        if self.is_daemon_running() {
+            *self.last_daemon_hint.lock().unwrap() = String::new();
+            return ServiceStartResult {
+                success: true,
+                status: "RUNNING".into(),
+                mode: "portable-daemon".into(),
+                reason: String::new(),
+                hint: String::new(),
+                log_tail: String::new(),
+            };
+        }
+
+        if !self.paths.tailscaled.is_file() {
+            let hint = "未找到内置 tailscaled，请使用完整便携包或先运行 npm run fetch-vendor"
+                .to_string();
+            *self.last_daemon_hint.lock().unwrap() = hint.clone();
+            return ServiceStartResult {
+                success: false,
+                status: "STOPPED".into(),
+                mode: "portable-daemon".into(),
+                reason: "tailscaled-not-found".into(),
+                hint,
+                log_tail: String::new(),
+            };
+        }
+
+        let _ = fs::create_dir_all(&self.paths.state_dir);
+        if let Some(parent) = self.paths.log_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let log_stdout = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.paths.log_file);
+        let log_stderr = log_stdout.as_ref().ok().and_then(|f| f.try_clone().ok());
+
+        let mut cmd = Command::new(&self.paths.tailscaled);
+        cmd.args(self.paths.tailscaled_args()).stdin(Stdio::null());
+        if let (Ok(out), Some(err)) = (log_stdout, log_stderr) {
+            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+        } else {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        match cmd.spawn() {
+            Ok(child) => {
+                *self.daemon_child.lock().unwrap() = Some(child);
+            }
+            Err(err) => {
+                let hint = format!("无法启动内置 tailscaled: {err}");
+                *self.last_daemon_hint.lock().unwrap() = hint.clone();
+                return ServiceStartResult {
+                    success: false,
+                    status: "STOPPED".into(),
+                    mode: "portable-daemon".into(),
+                    reason: "spawn-failed".into(),
+                    hint,
+                    log_tail: self.log_tail(20),
+                };
+            }
+        }
+
+        // Verify the daemon actually answers on the dedicated socket before reporting success.
+        for _ in 0..20 {
+            if !self.is_daemon_running() {
+                break;
+            }
+            if self
+                .run_cli(
+                    vec!["status".into(), "--json".into()],
+                    Duration::from_secs(3),
+                )
+                .await
+                .is_ok()
+            {
+                *self.last_daemon_hint.lock().unwrap() = String::new();
+                return ServiceStartResult {
+                    success: true,
+                    status: "RUNNING".into(),
+                    mode: "portable-daemon".into(),
+                    reason: String::new(),
+                    hint: String::new(),
+                    log_tail: String::new(),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        let tail = self.log_tail(20);
+        self.stop_daemon_child();
+        let hint = "便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log".to_string();
+        *self.last_daemon_hint.lock().unwrap() = hint.clone();
+        ServiceStartResult {
+            success: false,
+            status: "STOPPED".into(),
+            mode: "portable-daemon".into(),
+            reason: "daemon-did-not-start".into(),
+            hint,
+            log_tail: tail,
+        }
+    }
+
+    fn stop_daemon_child(&self) {
+        if let Some(mut child) = self.daemon_child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    async fn start_service(&self) -> ServiceStartResult {
+        let svc_status = self.get_service_status().await;
+        if svc_status == "RUNNING" || svc_status == "START_PENDING" {
+            *self.last_daemon_hint.lock().unwrap() = String::new();
+            return ServiceStartResult {
+                success: true,
+                status: svc_status,
+                mode: "service".into(),
+                reason: String::new(),
+                hint: String::new(),
+                log_tail: String::new(),
+            };
+        }
+        self.start_daemon_directly().await
+    }
+
+    async fn ensure_serve(&self) {
+        let (enabled, ports) = {
+            let cfg = self.config.lock().unwrap();
+            (cfg.host_enabled, cfg.serve_ports.clone())
+        };
+        if !enabled {
+            return;
+        }
+        for port in ports {
+            if let Ok(args) = build_serve_args(port) {
+                let _ = self.run_cli(args, Duration::from_secs(20)).await;
+            }
+        }
+    }
+
+    async fn stop_serve(&self) {
+        let ports = self.config.lock().unwrap().serve_ports.clone();
+        for port in ports {
+            if let Ok(args) = build_serve_off_args(port) {
+                let _ = self.run_cli(args, Duration::from_secs(10)).await;
+            }
+        }
+    }
+
+    fn update_known_peer_hosts(&self, parsed: &TailscaleStatus) {
+        let mut set = self.known_peer_hosts.lock().unwrap();
+        set.clear();
+        if let Some(me) = &parsed.self_node {
+            if !me.dns_name.is_empty() {
+                set.insert(me.dns_name.to_ascii_lowercase());
+            }
+        }
+        for peer in &parsed.peers {
+            if !peer.dns_name.is_empty() {
+                set.insert(peer.dns_name.to_ascii_lowercase());
+            }
+        }
+    }
+
+    fn sync_tray_host_checked(&self, checked: bool) {
+        if let Some(item) = self.tray_host_item.lock().unwrap().as_ref() {
+            let _ = item.set_checked(checked);
+        }
+    }
+
+    fn cleanup_on_quit(&self, app: &AppHandle) {
+        close_all_viewer_windows(app);
+        self.stop_daemon_child();
+        let _ = self.host.lock().unwrap().stop(false);
+    }
+
+    async fn enforce_relay_quota_expiry(&self, app: &AppHandle) {
+        if self
+            .quota_expiry_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        close_all_viewer_windows(app);
+        self.stop_serve().await;
+        let _ = self.host.lock().unwrap().stop(true);
+        let _ = self
+            .run_cli(build_logout_args(), Duration::from_secs(15))
+            .await;
+
+        let snapshot = self.quota.lock().unwrap().snapshot();
+        let _ = app.emit("syremote:quota-expired", &snapshot);
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+
+        self.quota_expiry_in_flight.store(false, Ordering::SeqCst);
+    }
+
+    async fn get_status_internal(&self, app: &AppHandle) -> StatusResponse {
+        match self
+            .run_cli(
+                vec!["status".into(), "--json".into()],
+                Duration::from_secs(15),
+            )
+            .await
+        {
+            Ok(out) => match parse_status(&out) {
+                Ok(parsed) => {
+                    self.update_known_peer_hosts(&parsed);
+                    let quota_update = self.quota.lock().unwrap().ingest_status(&parsed);
+                    if quota_update.should_enforce_expiry {
+                        let app_clone = app.clone();
+                        let state = app.state::<Arc<AppState>>().inner().clone();
+                        tauri::async_runtime::spawn(async move {
+                            state.enforce_relay_quota_expiry(&app_clone).await;
+                        });
+                    }
+                    *self.last_daemon_hint.lock().unwrap() = String::new();
+                    let host_healthy = host_health_check(Duration::from_millis(800)).await;
+                    let service_status = self.get_service_status().await;
+                    let self_urls = parsed
+                        .self_node
+                        .as_ref()
+                        .map(device_urls)
+                        .unwrap_or_default();
+                    let cfg = self.config.lock().unwrap().clone();
+                    StatusResponse {
+                        ok: true,
+                        data: Some(parsed),
+                        error: None,
+                        host_healthy,
+                        service_status,
+                        daemon_hint: String::new(),
+                        self_urls,
+                        quota: quota_update.snapshot,
+                        config: cfg,
+                    }
+                }
+                Err(err) => self.error_status(err.to_string()).await,
+            },
+            Err(err) => self.error_status(err).await,
+        }
+    }
+
+    async fn error_status(&self, error: String) -> StatusResponse {
+        let service_status = self.get_service_status().await;
+        let daemon_hint = self.last_daemon_hint.lock().unwrap().clone();
+        let quota = self.quota.lock().unwrap().snapshot();
+        let cfg = self.config.lock().unwrap().clone();
+        StatusResponse {
+            ok: false,
+            data: None,
+            error: Some(error),
+            host_healthy: false,
+            service_status,
+            daemon_hint,
+            self_urls: Vec::new(),
+            quota,
+            config: cfg,
+        }
+    }
+
+    async fn toggle_host_internal(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<StatusResponse, String> {
+        let updated = {
+            let mut cfg = self.config.lock().unwrap();
+            cfg.host_enabled = enabled;
+            cfg.save(&self.paths.config_file)
+                .map_err(|e| format!("failed to save config: {e}"))?
+        };
+        *self.config.lock().unwrap() = updated;
+        self.sync_tray_host_checked(enabled);
+
+        if enabled {
+            let _ = self.host.lock().unwrap().start();
+            self.ensure_serve().await;
+        } else {
+            self.stop_serve().await;
+            let _ = self.host.lock().unwrap().stop(true);
+        }
+
+        let _ = app.emit("syremote:trigger-refresh", ());
+        Ok(self.get_status_internal(app).await)
+    }
+}
+
+fn close_all_viewer_windows(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("viewer-") {
+            let _ = window.close();
+        }
+    }
+}
+
+#[tauri::command]
+fn get_app_meta(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppMeta {
+    AppMeta {
+        version: app.package_info().version.to_string(),
+        is_portable: state.paths.is_portable,
+        portable_exe: state
+            .paths
+            .portable_exe
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        data_dir: state.paths.data_dir.to_string_lossy().to_string(),
+        platform: std::env::consts::OS.to_string(),
+    }
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, Arc<AppState>>) -> SyRemoteConfig {
+    state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_config(
+    state: State<'_, Arc<AppState>>,
+    patch: ConfigPatch,
+) -> Result<SyRemoteConfig, String> {
+    let mut cfg = state.config.lock().unwrap();
+    if let Some(v) = patch.login_server {
+        cfg.login_server = v;
+    }
+    if let Some(v) = patch.hostname {
+        cfg.hostname = v;
+    }
+    if let Some(v) = patch.host_enabled {
+        cfg.host_enabled = v;
+    }
+    if let Some(v) = patch.exit_node {
+        cfg.exit_node = v;
+    }
+    if let Some(v) = patch.advertise_exit_node {
+        cfg.advertise_exit_node = v;
+    }
+    if let Some(v) = patch.auto_check_updates {
+        cfg.auto_check_updates = v;
+    }
+    if let Some(v) = patch.theme {
+        cfg.theme = v;
+    }
+    let saved = cfg
+        .save(&state.paths.config_file)
+        .map_err(|e| format!("failed to save config: {e}"))?;
+    *cfg = saved.clone();
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn get_status(state: State<'_, Arc<AppState>>, app: AppHandle) -> Result<StatusResponse, String> {
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+fn get_quota(state: State<'_, Arc<AppState>>) -> QuotaSnapshot {
+    state.quota.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+async fn list_devices(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<DevicesResponse, String> {
+    let res = state.get_status_internal(&app).await;
+    if !res.ok {
+        return Ok(DevicesResponse {
+            ok: false,
+            status: None,
+            devices: Vec::new(),
+            error: res.error,
+            host_healthy: false,
+            service_status: res.service_status,
+            daemon_hint: res.daemon_hint,
+            quota: res.quota,
+            self_urls: Vec::new(),
+            config: res.config,
+        });
+    }
+
+    let status = res.data.unwrap();
+    let client = state.http_client.clone();
+    let probe_futures = status.peers.iter().cloned().map(|peer| {
+        let client = client.clone();
+        async move {
+            let probe = if peer.online {
+                probe_device(&client, &peer, Duration::from_secs(2)).await
+            } else {
+                ProbeResult {
+                    reachable: false,
+                    url: None,
+                    status: 0,
+                    info: None,
+                }
+            };
+            DeviceEntry { node: peer, probe }
+        }
+    });
+    let devices = join_all(probe_futures).await;
+
+    Ok(DevicesResponse {
+        ok: true,
+        status: Some(status),
+        devices,
+        error: None,
+        host_healthy: res.host_healthy,
+        service_status: res.service_status,
+        daemon_hint: String::new(),
+        quota: res.quota,
+        self_urls: res.self_urls,
+        config: res.config,
+    })
+}
+
+#[tauri::command]
+async fn enroll(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    opts: EnrollOptions,
+) -> Result<StatusResponse, String> {
+    let merged = {
+        let cfg = state.config.lock().unwrap();
+        EnrollOptions {
+            login_server: if opts.login_server.trim().is_empty() {
+                cfg.login_server.clone()
+            } else {
+                opts.login_server.trim().to_string()
+            },
+            auth_key: opts.auth_key.trim().to_string(),
+            hostname: if opts.hostname.trim().is_empty() {
+                cfg.hostname.clone()
+            } else {
+                opts.hostname.trim().to_string()
+            },
+            exit_node: cfg.exit_node.clone(),
+            advertise_exit_node: cfg.advertise_exit_node,
+        }
+    };
+
+    let args = build_up_args(&merged).map_err(|e| e.to_string())?;
+    let svc = state.start_service().await;
+    if !svc.success {
+        return Err(if !svc.hint.is_empty() {
+            svc.hint
+        } else {
+            format!("网络守护进程未能启动: {}", svc.reason)
+        });
+    }
+
+    state.run_cli(args, Duration::from_secs(60)).await?;
+    state.quota.lock().unwrap().reset_for_new_enrollment("");
+
+    let host_enabled = {
+        let mut cfg = state.config.lock().unwrap();
+        if !opts.login_server.trim().is_empty() {
+            cfg.login_server = opts.login_server.trim().to_string();
+        }
+        if !opts.hostname.trim().is_empty() {
+            cfg.hostname = opts.hostname.trim().to_string();
+        }
+        let saved = cfg
+            .save(&state.paths.config_file)
+            .map_err(|e| format!("failed to save config: {e}"))?;
+        *cfg = saved;
+        cfg.host_enabled
+    };
+
+    if host_enabled {
+        let _ = state.host.lock().unwrap().start();
+        state.ensure_serve().await;
+    }
+
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn disconnect(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<StatusResponse, String> {
+    state.stop_serve().await;
+    state
+        .run_cli(build_down_args(), Duration::from_secs(15))
+        .await?;
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn logout(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<StatusResponse, String> {
+    close_all_viewer_windows(&app);
+    state.stop_serve().await;
+    let _ = state.host.lock().unwrap().stop(false);
+    state
+        .run_cli(build_logout_args(), Duration::from_secs(15))
+        .await?;
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn set_exit_node(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    target: String,
+    allow_lan: Option<bool>,
+) -> Result<StatusResponse, String> {
+    let trimmed = target.trim().to_string();
+    if !trimmed.is_empty() {
+        let args =
+            build_set_exit_node_args(&trimmed, allow_lan.unwrap_or(true)).map_err(|e| e.to_string())?;
+        state.run_cli(args, Duration::from_secs(15)).await?;
+    } else {
+        state
+            .run_cli(build_clear_exit_node_args(), Duration::from_secs(15))
+            .await?;
+    }
+
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.exit_node = trimmed;
+        let saved = cfg
+            .save(&state.paths.config_file)
+            .map_err(|e| format!("failed to save config: {e}"))?;
+        *cfg = saved;
+    }
+
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn toggle_advertise_exit_node(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<StatusResponse, String> {
+    state
+        .run_cli(
+            build_advertise_exit_node_args(enabled),
+            Duration::from_secs(15),
+        )
+        .await?;
+
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.advertise_exit_node = enabled;
+        let saved = cfg
+            .save(&state.paths.config_file)
+            .map_err(|e| format!("failed to save config: {e}"))?;
+        *cfg = saved;
+    }
+
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn toggle_host(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<StatusResponse, String> {
+    state.toggle_host_internal(&app, enabled).await
+}
+
+#[tauri::command]
+fn open_device(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    raw_url: String,
+    title: Option<String>,
+) -> Result<OpenDeviceResult, String> {
+    if state.quota.lock().unwrap().snapshot().expired {
+        return Err("中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网".into());
+    }
+
+    let known = state.known_peer_hosts.lock().unwrap().clone();
+    let validated = validate_viewer_url(&raw_url, Some(&known)).map_err(|e| e.to_string())?;
+    let allowed_origin = validated.origin();
+
+    let seq = state.viewer_counter.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = format!("viewer-{seq}");
+    let win_title = format!(
+        "SyRemote — {}",
+        title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Remote Desktop")
+    );
+
+    // Note: capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
+    // receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(validated.clone()))
+        .title(win_title)
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 600.0)
+        .on_navigation(move |target_url| target_url.origin() == allowed_origin)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+        .map_err(|e| format!("无法打开远程窗口: {e}"))?;
+
+    Ok(OpenDeviceResult {
+        opened: true,
+        url: validated.to_string(),
+        label,
+    })
+}
+
+#[tauri::command]
+async fn start_service(state: State<'_, Arc<AppState>>) -> Result<ServiceStartResult, String> {
+    Ok(state.start_service().await)
+}
+
+#[tauri::command]
+fn parse_enroll(input: String) -> Option<ParsedEnroll> {
+    parse_enroll_string(&input)
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<UpdateCheckResult, String> {
+    let current = app.package_info().version.to_string();
+
+    // In installed mode, try native signed Tauri updater first if configured with a pubkey.
+    if !state.paths.is_portable {
+        if let Ok(updater) = app.updater() {
+            if let Ok(Some(update)) = updater.check().await {
+                return Ok(UpdateCheckResult {
+                    current_version: current,
+                    latest_version: update.version,
+                    update_available: true,
+                    release_url: "https://github.com/xiaoguan521/syremote/releases/latest".into(),
+                    release_notes: update.body.unwrap_or_default(),
+                    asset_name: None,
+                    download_url: None,
+                    checksums_url: None,
+                    mode: "tauri-updater".into(),
+                });
+            }
+        }
+    }
+
+    match check_github_release(
+        &state.http_client,
+        &current,
+        DEFAULT_RELEASES_API,
+        state.paths.is_portable,
+    )
+    .await
+    {
+        Ok(res) => Ok(res),
+        Err(crate::core::updater::UpdateError::NoRelease) => Ok(UpdateCheckResult {
+            current_version: current.clone(),
+            latest_version: current,
+            update_available: false,
+            release_url: "https://github.com/xiaoguan521/syremote/releases".into(),
+            release_notes: String::new(),
+            asset_name: None,
+            download_url: None,
+            checksums_url: None,
+            mode: if state.paths.is_portable {
+                "portable".into()
+            } else {
+                "installed".into()
+            },
+        }),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn install_update(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<InstallUpdateResult, String> {
+    let current = app.package_info().version.to_string();
+
+    if !state.paths.is_portable {
+        if let Ok(updater) = app.updater() {
+            if let Ok(Some(update)) = updater.check().await {
+                update
+                    .download_and_install(|_, _| {}, || {})
+                    .await
+                    .map_err(|e| format!("更新安装失败: {e}"))?;
+                state.is_quitting.store(true, Ordering::SeqCst);
+                state.cleanup_on_quit(&app);
+                app.restart();
+            }
+        }
+    }
+
+    let Some(target_portable_exe) = state.paths.portable_exe.clone() else {
+        return Err("请前往 GitHub Releases 页面下载最新便携包替换，或使用安装版内置自动更新".into());
+    };
+
+    let check = check_github_release(
+        &state.http_client,
+        &current,
+        DEFAULT_RELEASES_API,
+        true,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if !check.update_available {
+        return Ok(InstallUpdateResult {
+            started: false,
+            mode: "portable".into(),
+            message: format!("当前已是最新版本 v{current}"),
+        });
+    }
+
+    let updates_dir = state.paths.data_dir.join("updates");
+    let pending = download_verified_portable_update(&state.http_client, &check, &updates_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    launch_windows_portable_swap(&pending, &target_portable_exe, std::process::id())
+        .map_err(|e| e.to_string())?;
+
+    state.is_quitting.store(true, Ordering::SeqCst);
+    state.cleanup_on_quit(&app);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app_clone.exit(0);
+    });
+
+    Ok(InstallUpdateResult {
+        started: true,
+        mode: "portable".into(),
+        message: format!("已校验 SHA-256，正在更新至 v{} 并重启...", check.latest_version),
+    })
+}
+
+fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
+    let host_checked = state.config.lock().unwrap().host_enabled;
+
+    let show_i = MenuItem::with_id(app, "show", "打开 SyRemote", true, None::<&str>)?;
+    let host_i = CheckMenuItem::with_id(
+        app,
+        "toggle_host",
+        "允许其他设备控制本机 (Host)",
+        true,
+        host_checked,
+        None::<&str>,
+    )?;
+    let refresh_i = MenuItem::with_id(app, "refresh", "刷新设备列表", true, None::<&str>)?;
+    let update_i = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "退出 SyRemote", true, None::<&str>)?;
+
+    *state.tray_host_item.lock().unwrap() = Some(host_i.clone());
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_i,
+            &PredefinedMenuItem::separator(app)?,
+            &host_i,
+            &refresh_i,
+            &update_i,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_i,
+        ],
+    )?;
+
+    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
+        .or_else(|_| Image::from_bytes(include_bytes!("../icons/icon.png")))?;
+
+    TrayIconBuilder::with_id("syremote-tray")
+        .icon(icon)
+        .tooltip("SyRemote — 组网与远程桌面")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            match event.id().as_ref() {
+                "show" => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+                "toggle_host" => {
+                    let next = !state.config.lock().unwrap().host_enabled;
+                    let app_clone = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = state.toggle_host_internal(&app_clone, next).await;
+                    });
+                }
+                "refresh" => {
+                    let _ = app.emit("syremote:trigger-refresh", ());
+                }
+                "check_update" => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                    let _ = app.emit("syremote:trigger-update-check", ());
+                }
+                "quit" => {
+                    state.is_quitting.store(true, Ordering::SeqCst);
+                    state.cleanup_on_quit(app);
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    if win.is_visible().unwrap_or(false) {
+                        let _ = win.hide();
+                    } else {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
+    // 1. Auto-start daemon + host if node has previously enrolled.
+    {
+        let state_boot = state.clone();
+        tauri::async_runtime::spawn(async move {
+            let (login_server, host_enabled) = {
+                let cfg = state_boot.config.lock().unwrap();
+                (cfg.login_server.clone(), cfg.host_enabled)
+            };
+            let expired = state_boot.quota.lock().unwrap().snapshot().expired;
+
+            if state_boot.paths.has_existing_state(&login_server) {
+                let res = state_boot.start_service().await;
+                if res.success && host_enabled && !expired {
+                    let _ = state_boot.host.lock().unwrap().start();
+                    state_boot.ensure_serve().await;
+                }
+            } else if state_boot.get_service_status().await == "RUNNING"
+                && host_enabled
+                && !expired
+            {
+                let _ = state_boot.host.lock().unwrap().start();
+            }
+        });
+    }
+
+    // 2. 3-second relay quota monitor (Direct Free, 200 MB DERP relay cap).
+    {
+        let state_mon = state.clone();
+        let app_mon = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(3));
+            loop {
+                ticker.tick().await;
+                if state_mon.is_quitting.load(Ordering::SeqCst) {
+                    break;
+                }
+                if state_mon.quota_expiry_in_flight.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let login_server = state_mon.config.lock().unwrap().login_server.clone();
+                if !state_mon.is_daemon_running()
+                    && !state_mon.paths.has_existing_state(&login_server)
+                {
+                    continue;
+                }
+                if let Ok(out) = state_mon
+                    .run_cli(
+                        vec!["status".into(), "--json".into()],
+                        Duration::from_secs(8),
+                    )
+                    .await
+                {
+                    if let Ok(parsed) = parse_status(&out) {
+                        state_mon.update_known_peer_hosts(&parsed);
+                        let update = state_mon.quota.lock().unwrap().ingest_status(&parsed);
+                        if update.should_enforce_expiry {
+                            state_mon.enforce_relay_quota_expiry(&app_mon).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let fallback_data = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("SyRemoteData"));
+            let resource_dir = app.path().resource_dir().ok();
+            let paths = AppPaths::resolve(resource_dir.as_deref(), &fallback_data);
+
+            let cfg = SyRemoteConfig::load(&paths.config_file);
+            let quota = RelayQuotaTracker::new(
+                Some(paths.quota_file.clone()),
+                resolve_relay_limit_bytes(),
+            );
+
+            let mut host_env = HashMap::new();
+            host_env.insert(
+                "SYREMOTE_TAILSCALE_CLI".to_string(),
+                paths.tailscale_cli.to_string_lossy().to_string(),
+            );
+            host_env.insert("SYREMOTE_TAILSCALE_SOCKET".to_string(), paths.socket_path());
+            host_env.insert(
+                "SYREMOTE_TAILSCALED_EXE".to_string(),
+                paths.tailscaled.to_string_lossy().to_string(),
+            );
+
+            let host = HostManager::new(paths.host_exe.clone(), host_env);
+            let http_client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+
+            let state = Arc::new(AppState {
+                paths,
+                http_client,
+                config: Mutex::new(cfg),
+                quota: Mutex::new(quota),
+                host: Mutex::new(host),
+                daemon_child: Mutex::new(None),
+                last_daemon_hint: Mutex::new(String::new()),
+                known_peer_hosts: Mutex::new(HashSet::new()),
+                tray_host_item: Mutex::new(None),
+                is_quitting: AtomicBool::new(false),
+                quota_expiry_in_flight: AtomicBool::new(false),
+                viewer_counter: AtomicU64::new(0),
+            });
+
+            app.manage(state.clone());
+            setup_tray(app.handle(), &state)?;
+            spawn_background_tasks(app.handle().clone(), state);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.app_handle().state::<Arc<AppState>>();
+                    if !state.is_quitting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_meta,
+            get_config,
+            save_config,
+            get_status,
+            get_quota,
+            list_devices,
+            enroll,
+            disconnect,
+            logout,
+            set_exit_node,
+            toggle_advertise_exit_node,
+            toggle_host,
+            open_device,
+            start_service,
+            parse_enroll,
+            check_for_updates,
+            install_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running SyRemote");
+}

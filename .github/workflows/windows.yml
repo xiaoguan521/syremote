@@ -3,21 +3,32 @@ name: windows
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 22
-      - name: Unit tests
-        run: npm test
-      - name: Syntax check
-        run: npm run check
+          components: clippy
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Frontend syntax check
+        run: node --check frontend/app.js
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   package:
     runs-on: windows-latest
@@ -27,20 +38,38 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Fetch locked vendor binaries
+        run: node scripts/fetch-vendor.js
+      - name: Install Tauri CLI
         run: npm ci --no-audit --no-fund
-      - name: Fetch vendor binaries
-        run: npm run fetch-vendor
-      - name: Build Portable Executable (primary)
-        run: npm run dist:win
-      - name: Build NSIS Installer (secondary)
-        run: npm run dist:installer
-      - name: Upload portable executable
+      - name: Build Tauri release binary and NSIS installer
+        run: npx tauri build --bundles nsis
+      - name: Build single-file portable EXE, ZIP, and SHA256SUMS.txt
+        shell: pwsh
+        run: .\scripts\build-portable.ps1
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SyRemote-windows-portable
           path: |
             dist/*-portable.exe
-            dist/*.zip
-            dist/*Setup*.exe
+            dist/*-portable.zip
+            dist/*-setup.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*-portable.exe
+            dist/*-portable.zip
+            dist/*-setup.exe
+            dist/SHA256SUMS.txt

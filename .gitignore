@@ -1,6 +1,8 @@
 node_modules/
 dist/
+src-tauri/target/
+src-tauri/gen/
 vendor/*
 !vendor/.gitkeep
+SyRemoteData/
 *.log
-.DS_Store
