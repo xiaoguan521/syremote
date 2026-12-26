@@ -419,7 +419,11 @@ async function loadMeta() {
     $('header-version-chip').textContent = `v${meta.version}`;
     $('app-version-val').textContent = `v${meta.version}`;
     $('app-data-dir').textContent = meta.dataDir || '-';
-    $('app-mode-badge').textContent = meta.isPortable ? '便携单文件版' : '标准安装版';
+    if (meta.platform === 'macos') {
+      $('app-mode-badge').textContent = 'macOS Apple Silicon 版';
+    } else {
+      $('app-mode-badge').textContent = meta.isPortable ? '便携单文件版' : '标准安装版';
+    }
   } catch (err) {
     console.warn('loadMeta failed:', err);
   }

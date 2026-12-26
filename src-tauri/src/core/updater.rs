@@ -124,7 +124,12 @@ pub async fn check_github_release(
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .map(|a| a.browser_download_url.clone());
 
-    let preferred_asset = if is_portable {
+    let preferred_asset = if cfg!(target_os = "macos") {
+        release.assets.iter().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.ends_with("-macos-arm64.dmg") || lower.ends_with("-macos-arm64.app.zip")
+        })
+    } else if is_portable {
         release.assets.iter().find(|a| {
             let lower = a.name.to_ascii_lowercase();
             lower.ends_with("-portable.exe") || (lower.contains("portable") && lower.ends_with(".exe"))

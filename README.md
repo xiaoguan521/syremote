@@ -31,10 +31,17 @@ pwsh ./scripts/build-portable.ps1
 ```
 
 构建产物位于 `dist/`：
-- `SyRemote-<version>-portable.exe`（单文件便携版，主形态）
-- `SyRemote-<version>-windows-x64-portable.zip`（绿色解压版）
-- `SyRemote_<version>_x64-setup.exe`（可选 NSIS 安装版）
-- `SHA256SUMS.txt`（便携版自动更新校验清单）
+- Windows：`SyRemote-<version>-portable.exe`（单文件便携版，主形态）、`SyRemote-<version>-windows-x64-portable.zip`、`SyRemote_<version>_x64-setup.exe`、`SHA256SUMS.txt`
+- macOS（Apple Silicon M 系列）：`SyRemote-<version>-macos-arm64.dmg`、`SyRemote-<version>-macos-arm64.app.zip`、`SHA256SUMS-macos.txt`
+
+### macOS (Apple Silicon) 首次使用说明
+1. 下载 `SyRemote-<version>-macos-arm64.dmg`，将 `SyRemote.app` 拖入「应用程序」。
+2. 由于当前为未签名构建，首次打开前在终端执行一次：
+   ```bash
+   xattr -cr /Applications/SyRemote.app
+   ```
+3. 首次点击「加入网络」或「启动网络服务」时，macOS 会弹出管理员密码框以拉起内置 `tailscaled`（独立 `/tmp/syremote-tailscaled.sock` 与 `utun` 网卡，不干扰系统官方 Tailscale）。
+4. 如需将本机作为**被控端**（开启「允许被控」开关），请在「系统设置 → 隐私与安全性」中授予 **屏幕录制** 和 **辅助功能** 权限（仅主控其他电脑时不需要）。
 
 ## 许可证
 

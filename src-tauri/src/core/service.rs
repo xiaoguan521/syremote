@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 pub const SERVICE_NAME: &str = "SyRemoteNet";
 pub const SOCKET_PIPE: &str = r"\\.\pipe\SyRemote\tailscaled";
+pub const MACOS_SOCKET_PATH: &str = "/tmp/syremote-tailscaled.sock";
+pub const MACOS_PID_PATH: &str = "/tmp/syremote-tailscaled.pid";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,10 +86,36 @@ impl AppPaths {
         let tr_dir = vendor_dir.join("tailremote");
 
         #[cfg(target_os = "windows")]
-        let (tailscaled_name, cli_name, host_name) =
-            ("tailscaled.exe", "tailscale.exe", "TailRemote.exe");
-        #[cfg(not(target_os = "windows"))]
-        let (tailscaled_name, cli_name, host_name) = ("tailscaled", "tailscale", "tailremote");
+        let (tailscaled_name, cli_name, host_exe) = (
+            "tailscaled.exe",
+            "tailscale.exe",
+            tr_dir.join("TailRemote.exe"),
+        );
+
+        #[cfg(target_os = "macos")]
+        let (tailscaled_name, cli_name, host_exe) = {
+            let app_bin = tr_dir
+                .join("TailRemote.app")
+                .join("Contents")
+                .join("MacOS")
+                .join("TailRemote");
+            let flat_bin = tr_dir.join("TailRemote");
+            let resolved_host = if app_bin.is_file() {
+                app_bin
+            } else if flat_bin.is_file() {
+                flat_bin
+            } else {
+                app_bin
+            };
+            ("tailscaled", "tailscale", resolved_host)
+        };
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let (tailscaled_name, cli_name, host_exe) = (
+            "tailscaled",
+            "tailscale",
+            tr_dir.join("tailremote"),
+        );
 
         Self {
             is_portable,
@@ -95,7 +123,7 @@ impl AppPaths {
             tailscaled: ts_dir.join(tailscaled_name),
             tailscale_cli: ts_dir.join(cli_name),
             wintun: ts_dir.join("wintun.dll"),
-            host_exe: tr_dir.join(host_name),
+            host_exe,
             vendor_dir,
             state_dir: data_dir.join("state"),
             config_file: data_dir.join("config.json"),
@@ -110,7 +138,12 @@ impl AppPaths {
         {
             SOCKET_PIPE.to_string()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            // macOS Unix socket paths have a 104-byte sun_path limit; keep it short and fixed.
+            MACOS_SOCKET_PATH.to_string()
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             self.state_dir
                 .join("tailscaled.sock")
@@ -125,10 +158,15 @@ impl AppPaths {
 
     pub fn tailscaled_args(&self) -> Vec<String> {
         let state_file = self.state_dir.join("tailscaled.state");
+        #[cfg(target_os = "macos")]
+        let tun_arg = "--tun=utun".to_string();
+        #[cfg(not(target_os = "macos"))]
+        let tun_arg = "--tun=SyRemote".to_string();
+
         vec![
             format!("--state={}", state_file.to_string_lossy()),
             format!("--socket={}", self.socket_path()),
-            "--tun=SyRemote".to_string(),
+            tun_arg,
         ]
     }
 
@@ -270,6 +308,9 @@ mod tests {
         assert!(args[0].starts_with("--state="));
         assert!(args[0].ends_with("tailscaled.state"));
         assert!(args[1].starts_with("--socket="));
+        #[cfg(target_os = "macos")]
+        assert_eq!(args[2], "--tun=utun");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(args[2], "--tun=SyRemote");
     }
 }

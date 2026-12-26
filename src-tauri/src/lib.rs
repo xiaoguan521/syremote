@@ -3,7 +3,9 @@ pub mod core;
 use crate::core::config::SyRemoteConfig;
 use crate::core::host::{host_health_check, HostManager};
 use crate::core::quota::{resolve_relay_limit_bytes, QuotaSnapshot, RelayQuotaTracker};
-use crate::core::service::{build_service_query_args, parse_service_status, AppPaths};
+use crate::core::service::AppPaths;
+#[cfg(target_os = "windows")]
+use crate::core::service::{build_service_query_args, parse_service_status};
 use crate::core::tailscale::{
     build_advertise_exit_node_args, build_clear_exit_node_args, build_down_args,
     build_logout_args, build_serve_args, build_serve_off_args, build_set_exit_node_args,
@@ -17,8 +19,12 @@ use crate::core::updater::{
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::process::{Child, Command, Stdio};
+use std::fs;
+#[cfg(not(target_os = "macos"))]
+use std::fs::OpenOptions;
+use std::process::{Child, Stdio};
+#[cfg(not(target_os = "macos"))]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -199,27 +205,45 @@ impl AppState {
         if self.is_daemon_running() {
             return "RUNNING".to_string();
         }
-        if !cfg!(target_os = "windows") {
-            return "NOT_APPLICABLE".to_string();
-        }
-        let mut cmd = tokio::process::Command::new("sc.exe");
-        cmd.args(build_service_query_args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
-            Ok(Ok(out)) => {
-                let text = if !out.stdout.is_empty() {
-                    String::from_utf8_lossy(&out.stdout).to_string()
-                } else {
-                    String::from_utf8_lossy(&out.stderr).to_string()
-                };
-                parse_service_status(&text)
+        #[cfg(target_os = "macos")]
+        {
+            if self
+                .run_cli(
+                    vec!["status".into(), "--json".into()],
+                    Duration::from_secs(2),
+                )
+                .await
+                .is_ok()
+            {
+                return "RUNNING".to_string();
             }
-            _ => "UNKNOWN".to_string(),
+            return "STOPPED".to_string();
+        }
+        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(target_os = "macos"))]
+        {
+            "NOT_APPLICABLE".to_string()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = tokio::process::Command::new("sc.exe");
+            cmd.args(build_service_query_args())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+                Ok(Ok(out)) => {
+                    let text = if !out.stdout.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).to_string()
+                    } else {
+                        String::from_utf8_lossy(&out.stderr).to_string()
+                    };
+                    parse_service_status(&text)
+                }
+                _ => "UNKNOWN".to_string(),
+            }
         }
     }
 
@@ -231,6 +255,118 @@ impl AppState {
                 all[start..].join("\n")
             }
             Err(_) => String::new(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn start_daemon_macos(&self) -> ServiceStartResult {
+        if self
+            .run_cli(
+                vec!["status".into(), "--json".into()],
+                Duration::from_secs(2),
+            )
+            .await
+            .is_ok()
+        {
+            *self.last_daemon_hint.lock().unwrap() = String::new();
+            return ServiceStartResult {
+                success: true,
+                status: "RUNNING".into(),
+                mode: "macos-daemon".into(),
+                reason: String::new(),
+                hint: String::new(),
+                log_tail: String::new(),
+            };
+        }
+
+        let _ = fs::create_dir_all(&self.paths.state_dir);
+        if let Some(parent) = self.paths.log_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let state_file = self.paths.state_dir.join("tailscaled.state");
+        let sock = self.paths.socket_path();
+        let user = std::env::var("USER").unwrap_or_default();
+
+        let tailscaled_q = shell_quote(&self.paths.tailscaled.to_string_lossy());
+        let cli_q = shell_quote(&self.paths.tailscale_cli.to_string_lossy());
+        let state_q = shell_quote(&state_file.to_string_lossy());
+        let sock_q = shell_quote(&sock);
+        let log_q = shell_quote(&self.paths.log_file.to_string_lossy());
+        let pid_q = shell_quote(crate::core::service::MACOS_PID_PATH);
+
+        let operator_cmd = if !user.trim().is_empty() {
+            format!(
+                "{cli_q} --socket={sock_q} set --operator={} >/dev/null 2>&1 || true; ",
+                shell_quote(user.trim())
+            )
+        } else {
+            String::new()
+        };
+
+        let sh_cmd = format!(
+            "rm -f {sock_q}; \
+             nohup {tailscaled_q} --state={state_q} --socket={sock_q} --tun=utun >> {log_q} 2>&1 </dev/null & \
+             echo $! > {pid_q}; \
+             for i in $(seq 1 30); do [ -S {sock_q} ] && break; sleep 0.2; done; \
+             chmod 666 {sock_q} 2>/dev/null || true; \
+             {operator_cmd}true"
+        );
+        let escaped_for_as = sh_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let osa_script = format!("do shell script \"{escaped_for_as}\" with administrator privileges");
+
+        let osa = tokio::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &osa_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await;
+
+        if !matches!(osa, Ok(ref out) if out.status.success()) {
+            let hint = "macOS 创建 utun 虚拟网卡需要管理员授权，请点击「启动网络服务」并在系统弹窗中输入密码授权".to_string();
+            *self.last_daemon_hint.lock().unwrap() = hint.clone();
+            return ServiceStartResult {
+                success: false,
+                status: "STOPPED".into(),
+                mode: "macos-daemon".into(),
+                reason: "authorization-cancelled".into(),
+                hint,
+                log_tail: self.log_tail(20),
+            };
+        }
+
+        for _ in 0..20 {
+            if self
+                .run_cli(
+                    vec!["status".into(), "--json".into()],
+                    Duration::from_secs(3),
+                )
+                .await
+                .is_ok()
+            {
+                *self.last_daemon_hint.lock().unwrap() = String::new();
+                return ServiceStartResult {
+                    success: true,
+                    status: "RUNNING".into(),
+                    mode: "macos-daemon".into(),
+                    reason: String::new(),
+                    hint: String::new(),
+                    log_tail: String::new(),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        let hint = "内置 tailscaled 启动超时，请查看日志 tailscaled.log".to_string();
+        *self.last_daemon_hint.lock().unwrap() = hint.clone();
+        ServiceStartResult {
+            success: false,
+            status: "STOPPED".into(),
+            mode: "macos-daemon".into(),
+            reason: "daemon-did-not-start".into(),
+            hint,
+            log_tail: self.log_tail(20),
         }
     }
 
@@ -248,7 +384,7 @@ impl AppState {
         }
 
         if !self.paths.tailscaled.is_file() {
-            let hint = "未找到内置 tailscaled，请使用完整便携包或先运行 npm run fetch-vendor"
+            let hint = "未找到内置 tailscaled，请使用完整安装包或先运行 npm run fetch-vendor"
                 .to_string();
             *self.last_daemon_hint.lock().unwrap() = hint.clone();
             return ServiceStartResult {
@@ -261,82 +397,90 @@ impl AppState {
             };
         }
 
-        let _ = fs::create_dir_all(&self.paths.state_dir);
-        if let Some(parent) = self.paths.log_file.parent() {
-            let _ = fs::create_dir_all(parent);
+        #[cfg(target_os = "macos")]
+        {
+            return self.start_daemon_macos().await;
         }
 
-        let log_stdout = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.paths.log_file);
-        let log_stderr = log_stdout.as_ref().ok().and_then(|f| f.try_clone().ok());
-
-        let mut cmd = Command::new(&self.paths.tailscaled);
-        cmd.args(self.paths.tailscaled_args()).stdin(Stdio::null());
-        if let (Ok(out), Some(err)) = (log_stdout, log_stderr) {
-            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
-        } else {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        match cmd.spawn() {
-            Ok(child) => {
-                *self.daemon_child.lock().unwrap() = Some(child);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = fs::create_dir_all(&self.paths.state_dir);
+            if let Some(parent) = self.paths.log_file.parent() {
+                let _ = fs::create_dir_all(parent);
             }
-            Err(err) => {
-                let hint = format!("无法启动内置 tailscaled: {err}");
-                *self.last_daemon_hint.lock().unwrap() = hint.clone();
-                return ServiceStartResult {
-                    success: false,
-                    status: "STOPPED".into(),
-                    mode: "portable-daemon".into(),
-                    reason: "spawn-failed".into(),
-                    hint,
-                    log_tail: self.log_tail(20),
-                };
-            }
-        }
 
-        // Verify the daemon actually answers on the dedicated socket before reporting success.
-        for _ in 0..20 {
-            if !self.is_daemon_running() {
-                break;
-            }
-            if self
-                .run_cli(
-                    vec!["status".into(), "--json".into()],
-                    Duration::from_secs(3),
-                )
-                .await
-                .is_ok()
-            {
-                *self.last_daemon_hint.lock().unwrap() = String::new();
-                return ServiceStartResult {
-                    success: true,
-                    status: "RUNNING".into(),
-                    mode: "portable-daemon".into(),
-                    reason: String::new(),
-                    hint: String::new(),
-                    log_tail: String::new(),
-                };
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+            let log_stdout = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.paths.log_file);
+            let log_stderr = log_stdout.as_ref().ok().and_then(|f| f.try_clone().ok());
 
-        let tail = self.log_tail(20);
-        self.stop_daemon_child();
-        let hint = "便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log".to_string();
-        *self.last_daemon_hint.lock().unwrap() = hint.clone();
-        ServiceStartResult {
-            success: false,
-            status: "STOPPED".into(),
-            mode: "portable-daemon".into(),
-            reason: "daemon-did-not-start".into(),
-            hint,
-            log_tail: tail,
+            let mut cmd = Command::new(&self.paths.tailscaled);
+            cmd.args(self.paths.tailscaled_args()).stdin(Stdio::null());
+            if let (Ok(out), Some(err)) = (log_stdout, log_stderr) {
+                cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+            } else {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            match cmd.spawn() {
+                Ok(child) => {
+                    *self.daemon_child.lock().unwrap() = Some(child);
+                }
+                Err(err) => {
+                    let hint = format!("无法启动内置 tailscaled: {err}");
+                    *self.last_daemon_hint.lock().unwrap() = hint.clone();
+                    return ServiceStartResult {
+                        success: false,
+                        status: "STOPPED".into(),
+                        mode: "portable-daemon".into(),
+                        reason: "spawn-failed".into(),
+                        hint,
+                        log_tail: self.log_tail(20),
+                    };
+                }
+            }
+
+            // Verify the daemon actually answers on the dedicated socket before reporting success.
+            for _ in 0..20 {
+                if !self.is_daemon_running() {
+                    break;
+                }
+                if self
+                    .run_cli(
+                        vec!["status".into(), "--json".into()],
+                        Duration::from_secs(3),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    *self.last_daemon_hint.lock().unwrap() = String::new();
+                    return ServiceStartResult {
+                        success: true,
+                        status: "RUNNING".into(),
+                        mode: "portable-daemon".into(),
+                        reason: String::new(),
+                        hint: String::new(),
+                        log_tail: String::new(),
+                    };
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+
+            let tail = self.log_tail(20);
+            self.stop_daemon_child();
+            let hint = "便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log".to_string();
+            *self.last_daemon_hint.lock().unwrap() = hint.clone();
+            ServiceStartResult {
+                success: false,
+                status: "STOPPED".into(),
+                mode: "portable-daemon".into(),
+                reason: "daemon-did-not-start".into(),
+                hint,
+                log_tail: tail,
+            }
         }
     }
 
@@ -1180,6 +1324,7 @@ pub fn run() {
                 "SYREMOTE_TAILSCALED_EXE".to_string(),
                 paths.tailscaled.to_string_lossy().to_string(),
             );
+            host_env.insert("SYREMOTE_DISABLE_UPDATER".to_string(), "1".to_string());
 
             let host = HostManager::new(paths.host_exe.clone(), host_env);
             let http_client = reqwest::Client::builder()
@@ -1239,4 +1384,20 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running SyRemote");
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_quote;
+
+    #[test]
+    fn shell_quote_handles_spaces_and_single_quotes() {
+        assert_eq!(shell_quote("/Applications/SyRemote.app"), "'/Applications/SyRemote.app'");
+        assert_eq!(shell_quote("/Users/o'neil/app dir"), "'/Users/o'\"'\"'neil/app dir'");
+    }
 }
