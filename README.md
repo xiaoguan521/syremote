@@ -32,14 +32,16 @@ Windows MVP 已落地：核心逻辑（状态解析、入网参数、双端口 s
 ```bash
 npm install          # 安装 Electron 与打包依赖
 npm run fetch-vendor # 自动下载并校验锁定的 Tailscale & TailRemote 依赖二进制
-npm test             # 运行单元测试（19 项用例全部通过）
+npm test             # 运行单元测试
 npm run check        # 代码语法检查与测试套件校验
 npm start            # 启动 Electron 应用外壳
 npm run dist:win     # 打包便携 exe + zip（主形态）
 npm run dist:installer # 打包 NSIS 安装包（可选，注册系统服务）
 ```
 
-vendor 二进制（`tailscaled.exe` / `tailscale.exe` / `wintun.dll` / `TailRemote.exe`）按严格锁定的官方版本与 SHA-256 哈希校验下载，由 `scripts/fetch-vendor.js`（跨平台 Node.js）及 `scripts/fetch-vendor.ps1`（Windows PowerShell）负责提取和放置。
+vendor 二进制（`tailscaled.exe` / `tailscale.exe` / `wintun.dll` / `TailRemote.exe`）按固定版本与 SHA-256 哈希校验下载，由 `scripts/fetch-vendor.js`（跨平台 Node.js）及 `scripts/fetch-vendor.ps1`（Windows PowerShell）负责提取和放置。
+
+SyRemote 0.1.1 使用我们 fork 的 **TailRemote v2.5.0-syremote.1**，保留内置 Tailscale 连接、443/7443 入口和关闭官方自动更新的适配。下载源为 [xiaoguan521/tailremote](https://github.com/xiaoguan521/tailremote/releases/tag/v2.5.0-syremote.1)；两个下载脚本同步固定同一发布包的 SHA-256。内置 Tailscale 使用官方 1.106.6 二进制。
 
 ## 许可证
 
