@@ -46,17 +46,21 @@ Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipOut -Compr
 # 2. Single-file Portable EXE via NSIS (makensis)
 $Makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 if (-not $Makensis) {
-  foreach ($candidate in @(
-    (Join-Path $env:LOCALAPPDATA "tauri\NSIS\makensis.exe"),
-    "C:\Program Files (x86)\NSIS\makensis.exe",
-    "C:\Program Files\NSIS\makensis.exe"
-  )) {
-    if ($candidate -and (Test-Path $candidate)) { $Makensis = $candidate; break }
+  $SearchRoots = @(
+    (Join-Path $env:LOCALAPPDATA "tauri"),
+    (Join-Path $env:USERPROFILE ".cache\tauri"),
+    "C:\Program Files (x86)\NSIS",
+    "C:\Program Files\NSIS"
+  ) | Where-Object { $_ -and (Test-Path $_) }
+  foreach ($searchRoot in $SearchRoots) {
+    $found = Get-ChildItem -Path $searchRoot -Filter "makensis.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $Makensis = $found.FullName; break }
   }
 }
 if (-not $Makensis) {
   throw "makensis.exe not found; install NSIS to build the single-file portable executable."
 }
+Write-Host "Using makensis: $Makensis"
 
 $PortableExeOut = Join-Path $DistDir "SyRemote-$Version-portable.exe"
 if (Test-Path $PortableExeOut) { Remove-Item $PortableExeOut -Force }
