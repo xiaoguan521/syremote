@@ -226,24 +226,34 @@ impl AppState {
         }
         #[cfg(target_os = "windows")]
         {
-            let mut cmd = tokio::process::Command::new("sc.exe");
-            cmd.args(build_service_query_args())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            Self::query_windows_service_status(crate::core::service::SERVICE_NAME).await
+        }
+    }
 
-            match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
-                Ok(Ok(out)) => {
-                    let text = if !out.stdout.is_empty() {
-                        String::from_utf8_lossy(&out.stdout).to_string()
-                    } else {
-                        String::from_utf8_lossy(&out.stderr).to_string()
-                    };
-                    parse_service_status(&text)
-                }
-                _ => "UNKNOWN".to_string(),
+    #[cfg(target_os = "windows")]
+    async fn query_windows_service_status(service_name: &str) -> String {
+        let mut cmd = tokio::process::Command::new("sc.exe");
+        let args = if service_name == crate::core::service::SERVICE_NAME {
+            build_service_query_args()
+        } else {
+            vec!["query".to_string(), service_name.to_string()]
+        };
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+            Ok(Ok(out)) => {
+                let text = if !out.stdout.is_empty() {
+                    String::from_utf8_lossy(&out.stdout).to_string()
+                } else {
+                    String::from_utf8_lossy(&out.stderr).to_string()
+                };
+                parse_service_status(&text)
             }
+            _ => "UNKNOWN".to_string(),
         }
     }
 
@@ -306,7 +316,7 @@ impl AppState {
 
         let sh_cmd = format!(
             "rm -f {sock_q}; \
-             nohup {tailscaled_q} --state={state_q} --socket={sock_q} --tun=utun >> {log_q} 2>&1 </dev/null & \
+             nohup {tailscaled_q} --state={state_q} --socket={sock_q} --tun=utun --no-logs-no-support >> {log_q} 2>&1 </dev/null & \
              echo $! > {pid_q}; \
              for i in $(seq 1 30); do [ -S {sock_q} ] && break; sleep 0.2; done; \
              chmod 666 {sock_q} 2>/dev/null || true; \
@@ -404,6 +414,23 @@ impl AppState {
 
         #[cfg(not(target_os = "macos"))]
         {
+            #[cfg(target_os = "windows")]
+            {
+                let official_ts = Self::query_windows_service_status("Tailscale").await;
+                if official_ts == "RUNNING" || official_ts == "START_PENDING" {
+                    let hint = "检测到系统正在运行官方 Tailscale 后台服务，会占用 Wintun 虚拟网卡。请先在管理员终端执行 net stop Tailscale 停止官方服务后再试。".to_string();
+                    *self.last_daemon_hint.lock().unwrap() = hint.clone();
+                    return ServiceStartResult {
+                        success: false,
+                        status: "STOPPED".into(),
+                        mode: "portable-daemon".into(),
+                        reason: "official-tailscale-running".into(),
+                        hint,
+                        log_tail: String::new(),
+                    };
+                }
+            }
+
             let _ = fs::create_dir_all(&self.paths.state_dir);
             if let Some(parent) = self.paths.log_file.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -471,7 +498,11 @@ impl AppState {
 
             let tail = self.log_tail(20);
             self.stop_daemon_child();
-            let hint = "便携模式需要管理员权限创建虚拟网卡，请右键以管理员身份运行；日志见 SyRemoteData\\logs\\tailscaled.log".to_string();
+            let hint = if tail.contains("0x800700B7") || tail.contains("Error creating interface") {
+                "Wintun 虚拟网卡创建冲突（0x800700B7）：请确认已停止官方 Tailscale 服务（管理员执行 net stop Tailscale）且没有残留 tailscaled 进程；日志见 SyRemoteData\\logs\\tailscaled.log".to_string()
+            } else {
+                "内置网络守护进程未能启动，请以管理员身份运行并检查日志 SyRemoteData\\logs\\tailscaled.log".to_string()
+            };
             *self.last_daemon_hint.lock().unwrap() = hint.clone();
             ServiceStartResult {
                 success: false,

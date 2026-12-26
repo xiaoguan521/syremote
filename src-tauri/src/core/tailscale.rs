@@ -265,6 +265,7 @@ pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError
         "up".to_string(),
         "--accept-dns=true".to_string(),
         "--accept-routes=false".to_string(),
+        "--timeout=30s".to_string(),
     ];
     if !login_server.is_empty() {
         args.push(format!("--login-server={login_server}"));
