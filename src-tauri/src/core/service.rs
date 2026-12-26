@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const SERVICE_NAME: &str = "SyRemoteNet";
-pub const SOCKET_PIPE: &str = r"\\.\pipe\SyRemote\tailscaled";
+pub const SOCKET_PIPE: &str = r"\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled";
 pub const MACOS_SOCKET_PATH: &str = "/tmp/syremote-tailscaled.sock";
 pub const MACOS_PID_PATH: &str = "/tmp/syremote-tailscaled.pid";
 
@@ -312,5 +312,15 @@ mod tests {
         assert_eq!(args[2], "--tun=utun");
         #[cfg(not(target_os = "macos"))]
         assert_eq!(args[2], "--tun=SyRemote");
+    }
+
+    #[test]
+    fn windows_socket_pipe_uses_protected_administrators_prefix() {
+        assert!(
+            SOCKET_PIPE
+                .to_ascii_lowercase()
+                .starts_with(r"\\.\pipe\protectedprefix\administrators\"),
+            "Tailscale v1.106.6 requires Windows sockets under ProtectedPrefix\\Administrators"
+        );
     }
 }

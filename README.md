@@ -3,7 +3,7 @@
 把组网与远程桌面合并成**一个单文件便携包**：所有要参与的电脑都装这一个 `SyRemote-<version>-portable.exe`，双击入网，**谁控制谁靠本机开关和 Headscale ACL 定**。
 
 - **Rust + Tauri v2 原生外壳**：摆脱 Electron 臃肿运行时，体积大幅缩小、内存占用极低，使用系统原生 WebView2。
-- **内置独立组网守护进程**：打包锁定版本的 `tailscaled`（BSD-3-Clause）与 `tailscale` CLI，使用独立 Named Pipe（`\\.\pipe\SyRemote\tailscaled`）和 `SyRemoteData` 数据目录，不干扰系统已有官方 Tailscale。
+- **内置独立组网守护进程**：打包锁定版本的 `tailscaled`（BSD-3-Clause）与 `tailscale` CLI，使用独立 Named Pipe（`\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled`）和 `SyRemoteData` 数据目录，不干扰系统已有官方 Tailscale。
 - **内置 TailRemote Host**：集成自维护的 [`xiaoguan521/tailremote`](https://github.com/xiaoguan521/tailremote)（已移除官方自动更新），通过本机开关与系统托盘随时一键启停被控服务。
 - **安全隔离的内嵌 Viewer**：远程桌面在独立 Tauri WebView 窗口打开，严格限制为已知 tailnet 设备的 `https`（443/7443）源，不开放任何 Tauri IPC 权限，不绕过 TLS 证书校验。
 - **系统托盘 + 自动更新**：常驻托盘快捷切换被控开关、刷新设备与检查更新；支持便携单文件版 SHA-256 校验原地自更新，以及 NSIS 安装版 Tauri Updater 自动更新。
