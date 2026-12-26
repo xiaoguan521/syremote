@@ -1,6 +1,6 @@
 [package]
 name = "syremote"
-version = "0.2.0"
+version = "0.2.1"
 description = "One portable Rust + Tauri app for bundled Tailscale/Headscale networking + TailRemote remote desktop"
 authors = ["xiaoguan521"]
 license = "AGPL-3.0-only"
@@ -17,7 +17,6 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-updater = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }

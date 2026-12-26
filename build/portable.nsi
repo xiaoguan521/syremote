@@ -52,5 +52,9 @@ launch:
   System::Call 'Kernel32::SetEnvironmentVariableW(w "SYREMOTE_PORTABLE_DIR", w "$EXEDIR")'
   System::Call 'Kernel32::SetEnvironmentVariableW(w "SYREMOTE_PORTABLE_EXE", w "$EXEPATH")'
   SetOutPath "$EXEDIR"
+  ClearErrors
   Exec '"$0\SyRemote.exe"'
+  IfErrors 0 done
+  MessageBox MB_ICONSTOP "SyRemote 启动失败：无法运行 $0\SyRemote.exe$\r$\n请检查杀毒软件是否拦截或尝试解压 portable.zip 运行。"
+done:
 SectionEnd

@@ -20,8 +20,9 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-#[cfg(not(target_os = "macos"))]
 use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 #[cfg(not(target_os = "macos"))]
 use std::process::Command;
@@ -33,7 +34,6 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_updater::UpdaterExt;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -1014,25 +1014,6 @@ async fn check_for_updates(
 ) -> Result<UpdateCheckResult, String> {
     let current = app.package_info().version.to_string();
 
-    // In installed mode, try native signed Tauri updater first if configured with a pubkey.
-    if !state.paths.is_portable {
-        if let Ok(updater) = app.updater() {
-            if let Ok(Some(update)) = updater.check().await {
-                return Ok(UpdateCheckResult {
-                    current_version: current,
-                    latest_version: update.version,
-                    update_available: true,
-                    release_url: "https://github.com/xiaoguan521/syremote/releases/latest".into(),
-                    release_notes: update.body.unwrap_or_default(),
-                    asset_name: None,
-                    download_url: None,
-                    checksums_url: None,
-                    mode: "tauri-updater".into(),
-                });
-            }
-        }
-    }
-
     match check_github_release(
         &state.http_client,
         &current,
@@ -1068,22 +1049,8 @@ async fn install_update(
 ) -> Result<InstallUpdateResult, String> {
     let current = app.package_info().version.to_string();
 
-    if !state.paths.is_portable {
-        if let Ok(updater) = app.updater() {
-            if let Ok(Some(update)) = updater.check().await {
-                update
-                    .download_and_install(|_, _| {}, || {})
-                    .await
-                    .map_err(|e| format!("更新安装失败: {e}"))?;
-                state.is_quitting.store(true, Ordering::SeqCst);
-                state.cleanup_on_quit(&app);
-                app.restart();
-            }
-        }
-    }
-
     let Some(target_portable_exe) = state.paths.portable_exe.clone() else {
-        return Err("请前往 GitHub Releases 页面下载最新便携包替换，或使用安装版内置自动更新".into());
+        return Err("请前往 GitHub Releases 页面下载最新版本覆盖安装".into());
     };
 
     let check = check_github_release(
@@ -1288,9 +1255,88 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
     }
 }
 
+fn crash_log_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("SyRemote").join("crash.log");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Logs")
+                .join("SyRemote")
+                .join("crash.log");
+        }
+    }
+    std::env::temp_dir().join("syremote-crash.log")
+}
+
+fn append_crash_log(kind: &str, message: &str) -> PathBuf {
+    let path = crash_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let ts = chrono::Utc::now().to_rfc3339();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{ts}] [{kind}] {message}");
+    }
+    path
+}
+
+#[cfg(target_os = "windows")]
+fn show_fatal_error_dialog(title: &str, message: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
+    }
+    let text_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text_wide.as_ptr(),
+            title_wide.as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_fatal_error_dialog(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+}
+
+fn install_crash_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.to_string();
+        let log_path = append_crash_log("PANIC", &msg);
+        show_fatal_error_dialog(
+            "SyRemote 启动异常",
+            &format!(
+                "SyRemote 遇到未预期错误：\n{msg}\n\n错误日志已保存至：\n{}",
+                log_path.display()
+            ),
+        );
+        prev(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    install_crash_hook();
+
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
@@ -1299,7 +1345,6 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let fallback_data = app
                 .path()
@@ -1348,7 +1393,9 @@ pub fn run() {
             });
 
             app.manage(state.clone());
-            setup_tray(app.handle(), &state)?;
+            if let Err(err) = setup_tray(app.handle(), &state) {
+                append_crash_log("TRAY_WARN", &err.to_string());
+            }
             spawn_background_tasks(app.handle().clone(), state);
             Ok(())
         })
@@ -1382,8 +1429,18 @@ pub fn run() {
             check_for_updates,
             install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SyRemote");
+        .run(tauri::generate_context!());
+
+    if let Err(err) = result {
+        let log_path = append_crash_log("STARTUP_ERROR", &err.to_string());
+        show_fatal_error_dialog(
+            "SyRemote 启动失败",
+            &format!(
+                "SyRemote 无法启动：\n{err}\n\n错误日志已保存至：\n{}",
+                log_path.display()
+            ),
+        );
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1394,10 +1451,36 @@ fn shell_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::shell_quote;
+    use tauri::image::Image;
 
     #[test]
     fn shell_quote_handles_spaces_and_single_quotes() {
         assert_eq!(shell_quote("/Applications/SyRemote.app"), "'/Applications/SyRemote.app'");
         assert_eq!(shell_quote("/Users/o'neil/app dir"), "'/Users/o'\"'\"'neil/app dir'");
+    }
+
+    #[test]
+    fn embedded_tray_icon_decodes_cleanly() {
+        let img = Image::from_bytes(include_bytes!("../icons/32x32.png"))
+            .expect("32x32 tray PNG must decode");
+        assert_eq!(img.width(), 32);
+        assert_eq!(img.height(), 32);
+    }
+
+    #[test]
+    fn tauri_conf_has_no_unconfigured_updater_plugin() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+        if let Some(updater) = parsed.pointer("/plugins/updater") {
+            let pubkey = updater
+                .get("pubkey")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            assert!(
+                !pubkey.trim().is_empty(),
+                "plugins.updater requires a non-empty pubkey or must be omitted"
+            );
+        }
     }
 }
