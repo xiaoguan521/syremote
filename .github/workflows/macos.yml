@@ -7,32 +7,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
-  test:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - name: Frontend syntax check
-        run: node --check frontend/app.js
-      - name: Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Rust clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-
-  package:
-    runs-on: macos-15
-    needs: test
+  build-macos-arm64:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,11 +28,18 @@ jobs:
       - name: Setup Rust (Apple Silicon arm64)
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: clippy
           targets: aarch64-apple-darwin
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Frontend syntax check
+        run: node --check frontend/app.js
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Rust clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Fetch locked macOS arm64 vendor binaries
         env:
           GOTOOLCHAIN: auto
@@ -57,7 +48,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build Tauri macOS arm64 .app and .dmg (unsigned)
         run: npx tauri build --target aarch64-apple-darwin --bundles dmg,app
-      - name: Stage macOS DMG, app.zip, and SHA256SUMS.txt
+      - name: Stage macOS DMG, app.zip, and SHA256SUMS-macos.txt
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
