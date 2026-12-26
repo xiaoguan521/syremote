@@ -2,6 +2,7 @@ pub mod core;
 
 use crate::core::config::SyRemoteConfig;
 use crate::core::host::{host_health_check, HostManager};
+use crate::core::localapi;
 use crate::core::quota::{resolve_relay_limit_bytes, QuotaSnapshot, RelayQuotaTracker};
 use crate::core::service::AppPaths;
 #[cfg(target_os = "windows")]
@@ -16,6 +17,7 @@ use crate::core::updater::{
     check_github_release, download_verified_portable_update, launch_windows_portable_swap,
     UpdateCheckResult, DEFAULT_RELEASES_API,
 };
+use crate::core::winjob::WindowsJobObject;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -23,9 +25,7 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
-#[cfg(not(target_os = "macos"))]
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,7 +48,9 @@ struct AppState {
     quota: Mutex<RelayQuotaTracker>,
     host: Mutex<HostManager>,
     daemon_child: Mutex<Option<Child>>,
+    job_object: Option<WindowsJobObject>,
     last_daemon_hint: Mutex<String>,
+    last_serve_hint: Mutex<String>,
     known_peer_hosts: Mutex<HashSet<String>>,
     tray_host_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     is_quitting: AtomicBool,
@@ -86,6 +88,7 @@ struct StatusResponse {
     host_healthy: bool,
     service_status: String,
     daemon_hint: String,
+    serve_hint: String,
     self_urls: Vec<String>,
     quota: QuotaSnapshot,
     config: SyRemoteConfig,
@@ -101,6 +104,7 @@ struct DevicesResponse {
     host_healthy: bool,
     service_status: String,
     daemon_hint: String,
+    serve_hint: String,
     quota: QuotaSnapshot,
     self_urls: Vec<String>,
     config: SyRemoteConfig,
@@ -188,6 +192,25 @@ impl AppState {
         }
     }
 
+    /// Fetches `tailscale status --json` directly via the daemon LocalAPI pipe/socket
+    /// to avoid spawning a subprocess on every poll, falling back to the CLI on error.
+    async fn fetch_status_raw(&self, timeout: Duration) -> Result<String, String> {
+        let sock = self.paths.socket_path();
+        if let Ok(raw) = localapi::fetch_status_json(&sock, timeout).await {
+            return Ok(raw);
+        }
+        self.run_cli(vec!["status".into(), "--json".into()], timeout)
+            .await
+    }
+
+    fn start_host_attached(&self) -> crate::core::host::HostActionResult {
+        let res = self.host.lock().unwrap().start();
+        if let (Some(pid), Some(job)) = (res.pid, self.job_object.as_ref()) {
+            let _ = job.assign_pid(pid);
+        }
+        res
+    }
+
     fn is_daemon_running(&self) -> bool {
         let mut guard = self.daemon_child.lock().unwrap();
         if let Some(child) = guard.as_mut() {
@@ -205,18 +228,15 @@ impl AppState {
         if self.is_daemon_running() {
             return "RUNNING".to_string();
         }
+        let sock = self.paths.socket_path();
+        if localapi::fetch_status_json(&sock, Duration::from_secs(1))
+            .await
+            .is_ok()
+        {
+            return "RUNNING".to_string();
+        }
         #[cfg(target_os = "macos")]
         {
-            if self
-                .run_cli(
-                    vec!["status".into(), "--json".into()],
-                    Duration::from_secs(2),
-                )
-                .await
-                .is_ok()
-            {
-                return "RUNNING".to_string();
-            }
             "STOPPED".to_string()
         }
         #[cfg(not(target_os = "windows"))]
@@ -415,6 +435,32 @@ impl AppState {
 
         #[cfg(not(target_os = "macos"))]
         {
+            // If a previous SyRemote tailscaled is already answering on our isolated pipe, adopt it.
+            let sock = self.paths.socket_path();
+            if localapi::fetch_status_json(&sock, Duration::from_secs(1))
+                .await
+                .is_ok()
+            {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = self
+                        .run_cli(
+                            vec!["set".into(), "--unattended=true".into()],
+                            Duration::from_secs(5),
+                        )
+                        .await;
+                }
+                *self.last_daemon_hint.lock().unwrap() = String::new();
+                return ServiceStartResult {
+                    success: true,
+                    status: "RUNNING".into(),
+                    mode: "portable-daemon".into(),
+                    reason: String::new(),
+                    hint: String::new(),
+                    log_tail: String::new(),
+                };
+            }
+
             #[cfg(target_os = "windows")]
             {
                 let official_ts = Self::query_windows_service_status("Tailscale").await;
@@ -445,6 +491,11 @@ impl AppState {
 
             let mut cmd = Command::new(&self.paths.tailscaled);
             cmd.args(self.paths.tailscaled_args()).stdin(Stdio::null());
+            // Lock working directory to vendor/tailscale so Windows loads our bundled
+            // wintun.dll 0.14.1 instead of any stale copy left in System32 (Issue #10023).
+            if let Some(parent) = self.paths.tailscaled.parent() {
+                cmd.current_dir(parent);
+            }
             if let (Ok(out), Some(err)) = (log_stdout, log_stderr) {
                 cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
             } else {
@@ -455,6 +506,9 @@ impl AppState {
 
             match cmd.spawn() {
                 Ok(child) => {
+                    if let Some(job) = self.job_object.as_ref() {
+                        let _ = job.assign_pid(child.id());
+                    }
                     *self.daemon_child.lock().unwrap() = Some(child);
                 }
                 Err(err) => {
@@ -476,14 +530,7 @@ impl AppState {
                 if !self.is_daemon_running() {
                     break;
                 }
-                if self
-                    .run_cli(
-                        vec!["status".into(), "--json".into()],
-                        Duration::from_secs(3),
-                    )
-                    .await
-                    .is_ok()
-                {
+                if self.fetch_status_raw(Duration::from_secs(3)).await.is_ok() {
                     #[cfg(target_os = "windows")]
                     {
                         // Keep Windows tailscaled online after CLI calls exit (without official GUI).
@@ -526,6 +573,37 @@ impl AppState {
         }
     }
 
+    /// Runs `tailscale --socket=<sock> down` synchronously (bounded to ~3s) so
+    /// tailscaled cleanly restores system DNS (removing 100.100.100.100) and
+    /// firewall rules before the daemon process is terminated.
+    fn graceful_down_sync(&self) {
+        if !self.paths.tailscale_cli.is_file() {
+            return;
+        }
+        let mut full_args = self.paths.cli_socket_args();
+        full_args.extend(build_down_args());
+
+        let mut cmd = Command::new(&self.paths.tailscale_cli);
+        cmd.args(&full_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Ok(mut child) = cmd.spawn() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     fn stop_daemon_child(&self) {
         if let Some(mut child) = self.daemon_child.lock().unwrap().take() {
             let _ = child.kill();
@@ -555,12 +633,43 @@ impl AppState {
             (cfg.host_enabled, cfg.serve_ports.clone())
         };
         if !enabled {
+            *self.last_serve_hint.lock().unwrap() = String::new();
             return;
         }
+
+        // Check whether Headscale/Tailscale provided HTTPS CertDomains before invoking serve.
+        if let Ok(raw) = self.fetch_status_raw(Duration::from_secs(5)).await {
+            if let Ok(parsed) = parse_status(&raw) {
+                if parsed.backend_state == "Running" && parsed.cert_domains.is_empty() {
+                    *self.last_serve_hint.lock().unwrap() = "控制面未下发 HTTPS 证书域名（CertDomains 为空），tailscale serve 无法启用远程被控 HTTPS 端口；请检查 Headscale 的 MagicDNS/TLS 配置并确认 ACL 放行 443/7443 端口".to_string();
+                    return;
+                }
+            }
+        }
+
+        let mut any_ok = false;
+        let mut last_err = String::new();
         for port in ports {
             if let Ok(args) = build_serve_args(port) {
-                let _ = self.run_cli(args, Duration::from_secs(20)).await;
+                match self.run_cli(args, Duration::from_secs(20)).await {
+                    Ok(_) => any_ok = true,
+                    Err(err) => last_err = err,
+                }
             }
+        }
+
+        if any_ok {
+            *self.last_serve_hint.lock().unwrap() = String::new();
+        } else if !last_err.is_empty() {
+            let first_line = last_err
+                .lines()
+                .last()
+                .unwrap_or(&last_err)
+                .trim()
+                .to_string();
+            *self.last_serve_hint.lock().unwrap() = format!(
+                "开启被控 HTTPS 转发（tailscale serve）失败：{first_line}（请检查 Headscale HTTPS/MagicDNS 与 ACL 配置）"
+            );
         }
     }
 
@@ -571,6 +680,7 @@ impl AppState {
                 let _ = self.run_cli(args, Duration::from_secs(10)).await;
             }
         }
+        *self.last_serve_hint.lock().unwrap() = String::new();
     }
 
     fn update_known_peer_hosts(&self, parsed: &TailscaleStatus) {
@@ -596,8 +706,14 @@ impl AppState {
 
     fn cleanup_on_quit(&self, app: &AppHandle) {
         close_all_viewer_windows(app);
-        self.stop_daemon_child();
         let _ = self.host.lock().unwrap().stop(false);
+        // Restore OS DNS and firewall rules cleanly before terminating our managed daemon.
+        let has_managed_daemon = self.is_daemon_running();
+        if has_managed_daemon || cfg!(target_os = "macos") {
+            self.graceful_down_sync();
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        self.stop_daemon_child();
     }
 
     async fn enforce_relay_quota_expiry(&self, app: &AppHandle) {
@@ -627,13 +743,7 @@ impl AppState {
     }
 
     async fn get_status_internal(&self, app: &AppHandle) -> StatusResponse {
-        match self
-            .run_cli(
-                vec!["status".into(), "--json".into()],
-                Duration::from_secs(15),
-            )
-            .await
-        {
+        match self.fetch_status_raw(Duration::from_secs(10)).await {
             Ok(out) => match parse_status(&out) {
                 Ok(parsed) => {
                     self.update_known_peer_hosts(&parsed);
@@ -648,6 +758,7 @@ impl AppState {
                     *self.last_daemon_hint.lock().unwrap() = String::new();
                     let host_healthy = host_health_check(Duration::from_millis(800)).await;
                     let service_status = self.get_service_status().await;
+                    let serve_hint = self.last_serve_hint.lock().unwrap().clone();
                     let self_urls = parsed
                         .self_node
                         .as_ref()
@@ -661,6 +772,7 @@ impl AppState {
                         host_healthy,
                         service_status,
                         daemon_hint: String::new(),
+                        serve_hint,
                         self_urls,
                         quota: quota_update.snapshot,
                         config: cfg,
@@ -675,6 +787,7 @@ impl AppState {
     async fn error_status(&self, error: String) -> StatusResponse {
         let service_status = self.get_service_status().await;
         let daemon_hint = self.last_daemon_hint.lock().unwrap().clone();
+        let serve_hint = self.last_serve_hint.lock().unwrap().clone();
         let quota = self.quota.lock().unwrap().snapshot();
         let cfg = self.config.lock().unwrap().clone();
         StatusResponse {
@@ -684,6 +797,7 @@ impl AppState {
             host_healthy: false,
             service_status,
             daemon_hint,
+            serve_hint,
             self_urls: Vec::new(),
             quota,
             config: cfg,
@@ -705,7 +819,7 @@ impl AppState {
         self.sync_tray_host_checked(enabled);
 
         if enabled {
-            let _ = self.host.lock().unwrap().start();
+            let _ = self.start_host_attached();
             self.ensure_serve().await;
         } else {
             self.stop_serve().await;
@@ -805,6 +919,7 @@ async fn list_devices(
             host_healthy: false,
             service_status: res.service_status,
             daemon_hint: res.daemon_hint,
+            serve_hint: res.serve_hint,
             quota: res.quota,
             self_urls: Vec::new(),
             config: res.config,
@@ -839,6 +954,7 @@ async fn list_devices(
         host_healthy: res.host_healthy,
         service_status: res.service_status,
         daemon_hint: String::new(),
+        serve_hint: res.serve_hint,
         quota: res.quota,
         self_urls: res.self_urls,
         config: res.config,
@@ -899,7 +1015,7 @@ async fn enroll(
     };
 
     if host_enabled {
-        let _ = state.host.lock().unwrap().start();
+        let _ = state.start_host_attached();
         state.ensure_serve().await;
     }
 
@@ -1245,19 +1361,20 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
             if state_boot.paths.has_existing_state(&login_server) {
                 let res = state_boot.start_service().await;
                 if res.success && host_enabled && !expired {
-                    let _ = state_boot.host.lock().unwrap().start();
+                    let _ = state_boot.start_host_attached();
                     state_boot.ensure_serve().await;
                 }
             } else if state_boot.get_service_status().await == "RUNNING"
                 && host_enabled
                 && !expired
             {
-                let _ = state_boot.host.lock().unwrap().start();
+                let _ = state_boot.start_host_attached();
             }
         });
     }
 
     // 2. 3-second relay quota monitor (Direct Free, 200 MB DERP relay cap).
+    // Uses direct LocalAPI over Named Pipe / Unix Socket (zero subprocess spawns).
     {
         let state_mon = state.clone();
         let app_mon = app.clone();
@@ -1277,13 +1394,7 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
                 {
                     continue;
                 }
-                if let Ok(out) = state_mon
-                    .run_cli(
-                        vec!["status".into(), "--json".into()],
-                        Duration::from_secs(8),
-                    )
-                    .await
-                {
+                if let Ok(out) = state_mon.fetch_status_raw(Duration::from_secs(8)).await {
                     if let Ok(parsed) = parse_status(&out) {
                         state_mon.update_known_peer_hosts(&parsed);
                         let update = state_mon.quota.lock().unwrap().ingest_status(&parsed);
@@ -1331,25 +1442,12 @@ fn append_crash_log(kind: &str, message: &str) -> PathBuf {
 
 #[cfg(target_os = "windows")]
 fn show_fatal_error_dialog(title: &str, message: &str) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut std::ffi::c_void,
-            lp_text: *const u16,
-            lp_caption: *const u16,
-            u_type: u32,
-        ) -> i32;
-    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+
     let text_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    const MB_ICONERROR: u32 = 0x0000_0010;
     unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text_wide.as_ptr(),
-            title_wide.as_ptr(),
-            MB_ICONERROR,
-        );
+        MessageBoxW(0, text_wide.as_ptr(), title_wide.as_ptr(), MB_ICONERROR);
     }
 }
 
@@ -1413,7 +1511,11 @@ pub fn run() {
             );
             host_env.insert("SYREMOTE_DISABLE_UPDATER".to_string(), "1".to_string());
 
-            let host = HostManager::new(paths.host_exe.clone(), host_env);
+            let host = HostManager::new(
+                paths.host_exe.clone(),
+                host_env,
+                Some(paths.host_log_file.clone()),
+            );
             let http_client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
@@ -1426,7 +1528,9 @@ pub fn run() {
                 quota: Mutex::new(quota),
                 host: Mutex::new(host),
                 daemon_child: Mutex::new(None),
+                job_object: WindowsJobObject::new(),
                 last_daemon_hint: Mutex::new(String::new()),
+                last_serve_hint: Mutex::new(String::new()),
                 known_peer_hosts: Mutex::new(HashSet::new()),
                 tray_host_item: Mutex::new(None),
                 is_quitting: AtomicBool::new(false),

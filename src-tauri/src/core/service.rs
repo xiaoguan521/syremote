@@ -22,6 +22,7 @@ pub struct AppPaths {
     pub config_file: PathBuf,
     pub quota_file: PathBuf,
     pub log_file: PathBuf,
+    pub host_log_file: PathBuf,
 }
 
 impl AppPaths {
@@ -129,6 +130,7 @@ impl AppPaths {
             config_file: data_dir.join("config.json"),
             quota_file: data_dir.join("quota.json"),
             log_file: data_dir.join("logs").join("tailscaled.log"),
+            host_log_file: data_dir.join("logs").join("tailremote.log"),
             data_dir,
         }
     }

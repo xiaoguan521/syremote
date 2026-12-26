@@ -467,7 +467,12 @@ async function refresh(isManual = false) {
       return;
     }
 
-    $('service-alert').classList.add('hidden');
+    if (devRes.serveHint && cfg.hostEnabled) {
+      $('service-alert').classList.remove('hidden');
+      $('service-alert-msg').textContent = devRes.serveHint;
+    } else {
+      $('service-alert').classList.add('hidden');
+    }
     state.status = devRes.status;
     state.devices = devRes.devices || [];
 

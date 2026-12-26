@@ -15,6 +15,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct HostManager {
     host_exe: PathBuf,
     extra_env: HashMap<String, String>,
+    log_file: Option<PathBuf>,
     child: Option<Child>,
     started_by_us: bool,
 }
@@ -27,10 +28,15 @@ pub struct HostActionResult {
 }
 
 impl HostManager {
-    pub fn new(host_exe: PathBuf, extra_env: HashMap<String, String>) -> Self {
+    pub fn new(
+        host_exe: PathBuf,
+        extra_env: HashMap<String, String>,
+        log_file: Option<PathBuf>,
+    ) -> Self {
         Self {
             host_exe,
             extra_env,
+            log_file,
             child: None,
             started_by_us: false,
         }
@@ -65,10 +71,27 @@ impl HostManager {
         }
 
         let mut cmd = Command::new(&self.host_exe);
-        cmd.args(["start", "--headless"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        cmd.args(["start", "--headless"]).stdin(Stdio::null());
+
+        let mut logged = false;
+        if let Some(log_path) = &self.log_file {
+            if let Some(parent) = log_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(out) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+            {
+                if let Ok(err) = out.try_clone() {
+                    cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+                    logged = true;
+                }
+            }
+        }
+        if !logged {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
 
         if let Some(parent) = self.host_exe.parent() {
             cmd.current_dir(parent);
