@@ -47,10 +47,11 @@ Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipOut -Compr
 $Makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 if (-not $Makensis) {
   foreach ($candidate in @(
+    (Join-Path $env:LOCALAPPDATA "tauri\NSIS\makensis.exe"),
     "C:\Program Files (x86)\NSIS\makensis.exe",
     "C:\Program Files\NSIS\makensis.exe"
   )) {
-    if (Test-Path $candidate) { $Makensis = $candidate; break }
+    if ($candidate -and (Test-Path $candidate)) { $Makensis = $candidate; break }
   }
 }
 if (-not $Makensis) {
@@ -88,5 +89,5 @@ Get-ChildItem $DistDir -File | Where-Object {
 }
 Set-Content -Path (Join-Path $DistDir "SHA256SUMS.txt") -Value ($SumLines -join "`n") -NoNewline
 
-Write-Host "Built portable artifacts in $DistDir:"
+Write-Host "Built portable artifacts in ${DistDir}:"
 Get-ChildItem $DistDir -File | Format-Table Name, Length -AutoSize
