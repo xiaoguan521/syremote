@@ -12,10 +12,10 @@
     Sleep 1500
 
     ; Try updating existing service configuration (works on upgrade)
-    nsExec::ExecToLog 'sc.exe config SyRemoteNet binPath= "\"$INSTDIR\resources\vendor\tailscale\tailscaled.exe\" --state=$%ProgramData%\SyRemote\state\tailscaled.state --socket=\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled --tun=Tailscale --no-logs-no-support" start= auto DisplayName= "SyRemote Network"'
+    nsExec::ExecToLog 'sc.exe config SyRemoteNet binPath= "\"$INSTDIR\resources\vendor\tailscale\tailscaled.exe\" --state=$%ProgramData%\SyRemote\state\tailscaled.state --statedir=$%ProgramData%\SyRemote\state --socket=\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled --tun=Tailscale --no-logs-no-support" start= auto DisplayName= "SyRemote Network"'
 
     ; If service does not exist yet (fresh install), create it
-    nsExec::ExecToLog 'sc.exe create SyRemoteNet binPath= "\"$INSTDIR\resources\vendor\tailscale\tailscaled.exe\" --state=$%ProgramData%\SyRemote\state\tailscaled.state --socket=\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled --tun=Tailscale --no-logs-no-support" start= auto DisplayName= "SyRemote Network"'
+    nsExec::ExecToLog 'sc.exe create SyRemoteNet binPath= "\"$INSTDIR\resources\vendor\tailscale\tailscaled.exe\" --state=$%ProgramData%\SyRemote\state\tailscaled.state --statedir=$%ProgramData%\SyRemote\state --socket=\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled --tun=Tailscale --no-logs-no-support" start= auto DisplayName= "SyRemote Network"'
 
     ; Start the service
     nsExec::ExecToLog 'sc.exe start SyRemoteNet'

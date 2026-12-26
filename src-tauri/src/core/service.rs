@@ -167,6 +167,7 @@ impl AppPaths {
 
         vec![
             format!("--state={}", state_file.to_string_lossy()),
+            format!("--statedir={}", self.state_dir.to_string_lossy()),
             format!("--socket={}", self.socket_path()),
             tun_arg,
             "--no-logs-no-support".to_string(),
@@ -307,17 +308,18 @@ mod tests {
             PathBuf::from("/app/SyRemoteData"),
         );
         let args = paths.tailscaled_args();
-        assert_eq!(args.len(), 4);
+        assert_eq!(args.len(), 5);
         assert!(args[0].starts_with("--state="));
         assert!(args[0].ends_with("tailscaled.state"));
-        assert!(args[1].starts_with("--socket="));
+        assert!(args[1].starts_with("--statedir="));
+        assert!(args[2].starts_with("--socket="));
         #[cfg(target_os = "macos")]
-        assert_eq!(args[2], "--tun=utun");
+        assert_eq!(args[3], "--tun=utun");
         #[cfg(target_os = "windows")]
-        assert_eq!(args[2], "--tun=Tailscale");
+        assert_eq!(args[3], "--tun=Tailscale");
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        assert_eq!(args[2], "--tun=SyRemote");
-        assert_eq!(args[3], "--no-logs-no-support");
+        assert_eq!(args[3], "--tun=SyRemote");
+        assert_eq!(args[4], "--no-logs-no-support");
     }
 
     #[test]

@@ -267,6 +267,8 @@ pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError
         "--accept-routes=false".to_string(),
         "--timeout=30s".to_string(),
     ];
+    #[cfg(target_os = "windows")]
+    args.push("--unattended".to_string());
     if !login_server.is_empty() {
         args.push(format!("--login-server={login_server}"));
     }

@@ -301,6 +301,7 @@ impl AppState {
         let tailscaled_q = shell_quote(&self.paths.tailscaled.to_string_lossy());
         let cli_q = shell_quote(&self.paths.tailscale_cli.to_string_lossy());
         let state_q = shell_quote(&state_file.to_string_lossy());
+        let state_dir_q = shell_quote(&self.paths.state_dir.to_string_lossy());
         let sock_q = shell_quote(&sock);
         let log_q = shell_quote(&self.paths.log_file.to_string_lossy());
         let pid_q = shell_quote(crate::core::service::MACOS_PID_PATH);
@@ -316,7 +317,7 @@ impl AppState {
 
         let sh_cmd = format!(
             "rm -f {sock_q}; \
-             nohup {tailscaled_q} --state={state_q} --socket={sock_q} --tun=utun --no-logs-no-support >> {log_q} 2>&1 </dev/null & \
+             nohup {tailscaled_q} --state={state_q} --statedir={state_dir_q} --socket={sock_q} --tun=utun --no-logs-no-support >> {log_q} 2>&1 </dev/null & \
              echo $! > {pid_q}; \
              for i in $(seq 1 30); do [ -S {sock_q} ] && break; sleep 0.2; done; \
              chmod 666 {sock_q} 2>/dev/null || true; \
@@ -483,6 +484,16 @@ impl AppState {
                     .await
                     .is_ok()
                 {
+                    #[cfg(target_os = "windows")]
+                    {
+                        // Keep Windows tailscaled online after CLI calls exit (without official GUI).
+                        let _ = self
+                            .run_cli(
+                                vec!["set".into(), "--unattended=true".into()],
+                                Duration::from_secs(5),
+                            )
+                            .await;
+                    }
                     *self.last_daemon_hint.lock().unwrap() = String::new();
                     return ServiceStartResult {
                         success: true,

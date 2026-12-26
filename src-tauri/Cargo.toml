@@ -1,6 +1,6 @@
 [package]
 name = "syremote"
-version = "0.2.3"
+version = "0.2.4"
 description = "One portable Rust + Tauri app for bundled Tailscale/Headscale networking + TailRemote remote desktop"
 authors = ["xiaoguan521"]
 license = "AGPL-3.0-only"
