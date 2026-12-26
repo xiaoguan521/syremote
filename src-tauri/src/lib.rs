@@ -217,7 +217,7 @@ impl AppState {
             {
                 return "RUNNING".to_string();
             }
-            return "STOPPED".to_string();
+            "STOPPED".to_string()
         }
         #[cfg(not(target_os = "windows"))]
         #[cfg(not(target_os = "macos"))]
@@ -399,7 +399,7 @@ impl AppState {
 
         #[cfg(target_os = "macos")]
         {
-            return self.start_daemon_macos().await;
+            self.start_daemon_macos().await
         }
 
         #[cfg(not(target_os = "macos"))]
