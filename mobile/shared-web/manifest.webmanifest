@@ -1,0 +1,10 @@
+{
+  "name": "SyRemote — 极速远程桌面",
+  "short_name": "SyRemote",
+  "description": "UU 风格移动远程控制客户端，配合 Headscale / TailRemote 极速直连电脑桌面",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0d1016",
+  "theme_color": "#0d1016",
+  "orientation": "any"
+}

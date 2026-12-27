@@ -1,0 +1,84 @@
+name: ios
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Mobile web syntax check
+        run: node --check mobile/shared-web/app.js
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project and build unsigned iOS app
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild \
+            -project SyRemote.xcodeproj \
+            -scheme SyRemote \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA and SHA256SUMS-ios.txt
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          APP_SRC="mobile/ios/build/Build/Products/Release-iphoneos/SyRemote.app"
+          test -d "$APP_SRC"
+          mkdir -p dist /tmp/syremote-ipa/Payload
+          rm -rf /tmp/syremote-ipa/Payload/SyRemote.app
+          cp -R "$APP_SRC" /tmp/syremote-ipa/Payload/SyRemote.app
+          (
+            cd /tmp/syremote-ipa
+            zip -qr "${GITHUB_WORKSPACE}/dist/SyRemote-${VERSION}-ios-unsigned.ipa" Payload
+          )
+          (
+            cd dist
+            shasum -a 256 "SyRemote-${VERSION}-ios-unsigned.ipa" > SHA256SUMS-ios.txt
+          )
+          ls -lh dist/
+
+      - name: Upload iOS unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SyRemote-ios-unsigned-ipa
+          path: |
+            dist/*-ios-unsigned.ipa
+            dist/SHA256SUMS-ios.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*-ios-unsigned.ipa
+            dist/SHA256SUMS-ios.txt

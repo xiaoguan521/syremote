@@ -1,0 +1,33 @@
+name: SyRemote
+options:
+  bundleIdPrefix: com.xiaoguan521
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.2.5"
+    CURRENT_PROJECT_VERSION: "205"
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_BITCODE: "NO"
+targets:
+  SyRemote:
+    type: application
+    platform: iOS
+    sources:
+      - path: SyRemote
+      - path: ../shared-web
+        name: www
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xiaoguan521.syremote
+        PRODUCT_NAME: SyRemote
+        INFOPLIST_FILE: SyRemote/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""

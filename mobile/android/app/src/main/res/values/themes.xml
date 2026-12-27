@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SyRemote" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">#0d1016</item>
+        <item name="android:statusBarColor">#161b25</item>
+        <item name="android:navigationBarColor">#161b25</item>
+    </style>
+
+    <style name="Theme.SyRemote.Fullscreen" parent="Theme.SyRemote">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

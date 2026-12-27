@@ -1,0 +1,146 @@
+package syremotets
+
+import (
+	"encoding/json"
+	"sync"
+
+	"tailscale.com/net/dns"
+	"tailscale.com/wgengine/router"
+)
+
+var (
+	_ router.Router      = (*vpnFacade)(nil)
+	_ dns.OSConfigurator = (*vpnFacade)(nil)
+)
+
+// VPNRouteConfig is serialized as JSON and sent to Android VpnService.Builder.
+type VPNRouteConfig struct {
+	MTU           int      `json:"mtu"`
+	Addresses     []string `json:"addresses"`
+	Routes        []string `json:"routes"`
+	DNSServers    []string `json:"dnsServers"`
+	SearchDomains []string `json:"searchDomains"`
+}
+
+type vpnFacade struct {
+	onApply func(cfg VPNRouteConfig) error
+
+	mu         sync.Mutex
+	rcfg       *router.Config
+	dcfg       *dns.OSConfig
+	lastJSON   string
+	initialMTU int
+}
+
+func newVPNFacade(initialMTU int, onApply func(cfg VPNRouteConfig) error) *vpnFacade {
+	if initialMTU <= 0 {
+		initialMTU = defaultAndroidMTU
+	}
+	return &vpnFacade{
+		onApply:    onApply,
+		initialMTU: initialMTU,
+	}
+}
+
+func (v *vpnFacade) Up() error {
+	return nil
+}
+
+func (v *vpnFacade) Set(rcfg *router.Config) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.rcfg.Equal(rcfg) {
+		return nil
+	}
+	v.rcfg = rcfg
+	return nil
+}
+
+func (v *vpnFacade) UpdateMagicsockPort(_ uint16, _ string) error {
+	return nil
+}
+
+func (v *vpnFacade) SetDNS(dcfg dns.OSConfig) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.dcfg != nil && v.dcfg.Equal(dcfg) {
+		return nil
+	}
+	cp := dcfg
+	v.dcfg = &cp
+	return nil
+}
+
+func (v *vpnFacade) SupportsSplitDNS() bool {
+	return false
+}
+
+func (v *vpnFacade) GetBaseConfig() (dns.OSConfig, error) {
+	return dns.OSConfig{}, dns.ErrGetBaseConfigNotSupported
+}
+
+func (v *vpnFacade) Close() error {
+	v.mu.Lock()
+	v.rcfg = nil
+	v.dcfg = nil
+	v.lastJSON = ""
+	v.mu.Unlock()
+	return nil
+}
+
+func (v *vpnFacade) buildConfigLocked() (VPNRouteConfig, bool) {
+	if v.rcfg == nil || len(v.rcfg.LocalAddrs) == 0 {
+		return VPNRouteConfig{}, false
+	}
+
+	mtu := v.rcfg.NewMTU
+	if mtu <= 0 {
+		mtu = v.initialMTU
+	}
+	out := VPNRouteConfig{
+		MTU:           mtu,
+		Addresses:     make([]string, 0, len(v.rcfg.LocalAddrs)),
+		Routes:        make([]string, 0, len(v.rcfg.Routes)),
+		DNSServers:    []string{},
+		SearchDomains: []string{},
+	}
+
+	for _, addr := range v.rcfg.LocalAddrs {
+		out.Addresses = append(out.Addresses, addr.String())
+	}
+	for _, route := range v.rcfg.Routes {
+		out.Routes = append(out.Routes, route.String())
+	}
+	if v.dcfg != nil {
+		for _, ns := range v.dcfg.Nameservers {
+			out.DNSServers = append(out.DNSServers, ns.String())
+		}
+		for _, sd := range v.dcfg.SearchDomains {
+			out.SearchDomains = append(out.SearchDomains, sd.WithoutTrailingDot())
+		}
+	}
+	return out, true
+}
+
+func (v *vpnFacade) ReconfigureVPN() error {
+	v.mu.Lock()
+	cfg, ok := v.buildConfigLocked()
+	if !ok {
+		v.mu.Unlock()
+		return nil
+	}
+	raw, _ := json.Marshal(cfg)
+	serialized := string(raw)
+	if serialized == v.lastJSON {
+		v.mu.Unlock()
+		return nil
+	}
+	v.lastJSON = serialized
+	apply := v.onApply
+	v.mu.Unlock()
+
+	if apply != nil {
+		return apply(cfg)
+	}
+	return nil
+}
