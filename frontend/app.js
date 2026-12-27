@@ -1267,6 +1267,10 @@ function setupEvents() {
     try {
       const res = await invoke('install_update');
       showToast(res.message || '更新已启动', 6000);
+      if (!res.started || res.mode !== 'portable') {
+        btn.disabled = false;
+        btn.textContent = '下载并更新';
+      }
     } catch (err) {
       showToast(`更新失败: ${err}`, 6000);
       btn.disabled = false;

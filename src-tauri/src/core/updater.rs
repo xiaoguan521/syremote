@@ -118,10 +118,21 @@ pub async fn check_github_release(
     let latest_version = release.tag_name.trim_start_matches(['v', 'V']).to_string();
     let update_available = is_newer_version(current_version, &latest_version);
 
+    let expected_sums_name = if cfg!(target_os = "macos") {
+        "SHA256SUMS-macos.txt"
+    } else {
+        "SHA256SUMS.txt"
+    };
     let checksums_url = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .find(|a| a.name.eq_ignore_ascii_case(expected_sums_name))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        })
         .map(|a| a.browser_download_url.clone());
 
     let preferred_asset = if cfg!(target_os = "macos") {
@@ -156,6 +167,47 @@ pub async fn check_github_release(
             "installed".into()
         },
     })
+}
+
+/// Validates that a release URL points strictly to this repository's GitHub Releases over HTTPS.
+pub fn validate_release_url(raw: &str) -> Result<String, UpdateError> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| UpdateError::Io("invalid release URL".into()))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || !parsed.path().starts_with("/xiaoguan521/syremote/releases")
+    {
+        return Err(UpdateError::Io("release URL host or path not allowed".into()));
+    }
+    Ok(parsed.to_string())
+}
+
+/// Opens the verified GitHub Release page in the system browser without shell interpolation.
+pub fn open_release_in_browser(raw_url: &str) -> Result<(), UpdateError> {
+    let safe_url = validate_release_url(raw_url)?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| UpdateError::Io(e.to_string()))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .spawn()
+            .map_err(|e| UpdateError::Io(e.to_string()))?;
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| UpdateError::Io(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Downloads a portable release executable and verifies its SHA-256 against `SHA256SUMS.txt`.
@@ -314,5 +366,13 @@ invalid-line
             map.get("SyRemote-0.2.1-windows-x64.zip").unwrap(),
             "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
         );
+    }
+
+    #[test]
+    fn validates_release_url_strictly() {
+        assert!(validate_release_url("https://github.com/xiaoguan521/syremote/releases/tag/v0.2.5").is_ok());
+        assert!(validate_release_url("http://github.com/xiaoguan521/syremote/releases").is_err());
+        assert!(validate_release_url("https://evil.example/xiaoguan521/syremote/releases").is_err());
+        assert!(validate_release_url("https://github.com/other/repo/releases").is_err());
     }
 }

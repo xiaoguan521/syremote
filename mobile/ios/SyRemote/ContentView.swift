@@ -69,13 +69,12 @@ private struct DashboardWebView: UIViewRepresentable {
                 switch action {
                 case "openRemoteViewer":
                     if let urlStr = payload["url"] as? String,
-                       let url = URL(string: urlStr),
-                       (url.scheme == "https" || url.scheme == "http") {
+                       let url = HeadscaleClient.validateViewerURL(urlStr) {
                         let title = (payload["title"] as? String) ?? "远程桌面"
                         self.onOpenRemote(RemoteSessionTarget(url: url, title: title))
                         self.resolve(id: id, ok: true, value: ["opened": true])
                     } else {
-                        self.resolve(id: id, ok: false, value: "无效的控制链接")
+                        self.resolve(id: id, ok: false, value: "控制链接必须为有效的 HTTPS (443/7443) 地址")
                     }
 
                 case "openTailscaleApp":
@@ -94,8 +93,13 @@ private struct DashboardWebView: UIViewRepresentable {
                 case "fetchHeadscaleNodes":
                     let server = (payload["serverUrl"] as? String) ?? ""
                     let apiKey = (payload["apiKey"] as? String) ?? ""
+                    let magicDnsSuffix = (payload["magicDnsSuffix"] as? String) ?? ""
                     do {
-                        let nodes = try await HeadscaleClient.fetchHeadscaleNodes(serverURL: server, apiKey: apiKey)
+                        let nodes = try await HeadscaleClient.fetchHeadscaleNodes(
+                            serverURL: server,
+                            apiKey: apiKey,
+                            magicDnsSuffix: magicDnsSuffix
+                        )
                         self.resolve(id: id, ok: true, value: nodes)
                     } catch {
                         self.resolve(id: id, ok: false, value: error.localizedDescription)

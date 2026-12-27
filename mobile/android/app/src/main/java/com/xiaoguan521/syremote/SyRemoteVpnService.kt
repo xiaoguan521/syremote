@@ -4,21 +4,32 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import syremotets.PlatformCallback
 import syremotets.Syremotets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Embedded Tailscale VpnService for SyRemote Android.
- * Owns the system TUN descriptor (for 100.64.0.0/10 + MagicDNS 100.100.100.100) so
- * WebRTC UDP streams in RemoteViewerActivity reach PCs directly at 120fps without
- * requiring the official Tailscale Android app.
+ * - Owns the system TUN descriptor (100.64.0.0/10 + MagicDNS 100.100.100.100) for 120fps WebRTC UDP.
+ * - Exposes awaitEngineBound() so MainActivity never races enroll/connect before PlatformCallback is bound.
+ * - Monitors Android ConnectivityManager link changes to auto-rebind WireGuard sockets on Wi-Fi <-> 5G handoff.
  */
 class SyRemoteVpnService : VpnService(), PlatformCallback {
 
@@ -32,14 +43,60 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
         @Volatile
         var activeInstance: SyRemoteVpnService? = null
             private set
+
+        @Volatile
+        private var engineBoundLatch: CountDownLatch = CountDownLatch(1)
+
+        fun resetBindLatchIfNotActive() {
+            if (activeInstance == null) {
+                engineBoundLatch = CountDownLatch(1)
+            }
+        }
+
+        fun awaitEngineBound(timeoutMs: Long): Boolean {
+            return try {
+                engineBoundLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                false
+            }
+        }
     }
 
     private var activeTunPfd: ParcelFileDescriptor? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+
+    private val rebindRunnable = Runnable {
+        worker.execute {
+            try {
+                Syremotets.onNetworkChanged(NetworkMonitor.buildInterfacesJson())
+            } catch (e: Exception) {
+                Log.w(TAG, "onNetworkChanged failed: ${e.message}")
+            }
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            scheduleNetworkRebind()
+        }
+
+        override fun onLost(network: Network) {
+            scheduleNetworkRebind()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            scheduleNetworkRebind()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
         ensureNotificationChannel()
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -52,29 +109,31 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
 
         startForeground(NOTIF_ID, buildNotification("SyRemote 组网运行中"))
 
-        Thread {
+        worker.execute {
             try {
                 val dataDir = filesDir.resolve("tailscale").absolutePath
                 val host = Build.MODEL.replace(Regex("[^a-zA-Z0-9-]"), "-").lowercase().ifBlank { "syremote-android" }
                 Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
                 Syremotets.init(dataDir, host, this)
+                engineBoundLatch.countDown()
                 Syremotets.notifyVPNGranted()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize embedded Tailscale engine", e)
+                engineBoundLatch.countDown()
             }
-        }.start()
+        }
 
         return START_STICKY
     }
 
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by system")
-        Thread {
+        worker.execute {
             try {
                 Syremotets.disconnect()
             } catch (_: Exception) {
             }
-        }.start()
+        }
         closeVPN()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -82,11 +141,45 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
+        mainHandler.removeCallbacks(rebindRunnable)
         closeVPN()
         if (activeInstance === this) {
             activeInstance = null
+            engineBoundLatch = CountDownLatch(1)
         }
+        worker.shutdown()
         super.onDestroy()
+    }
+
+    private fun scheduleNetworkRebind() {
+        mainHandler.removeCallbacks(rebindRunnable)
+        mainHandler.postDelayed(rebindRunnable, 400L)
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            connectivityManager = cm
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register NetworkCallback: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        } finally {
+            networkCallbackRegistered = false
+        }
     }
 
     // --- PlatformCallback implementation (gomobile maps Go int -> Kotlin Long) ---
@@ -151,7 +244,6 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
             }
         }
         if (!addedRoute) {
-            // Ensure CGNAT Tailscale subnet is always routed into TUN
             builder.addRoute("100.64.0.0", 10)
         }
 
@@ -179,7 +271,6 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
 
         val pfd = builder.establish() ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
 
-        // Close any previous PFD wrapper if still held locally; hand detached FD to Go wireguard-go.
         try {
             activeTunPfd?.close()
         } catch (_: Exception) {

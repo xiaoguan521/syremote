@@ -8,6 +8,22 @@ enum HeadscaleClient {
         return URLSession(configuration: cfg)
     }()
 
+    /// Strict TailRemote viewer URL validator: https only, port 443 or 7443, no credentials, non-loopback.
+    static func validateViewerURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(), scheme == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty,
+              host != "localhost", host != "127.0.0.1", host != "::1" else {
+            return nil
+        }
+        if let port = url.port, port != 443 && port != 7443 {
+            return nil
+        }
+        return url
+    }
+
     static func probeHost(rawURL: String) async -> [String: Any] {
         let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -15,16 +31,17 @@ enum HeadscaleClient {
         }
 
         var candidates: [String] = []
-        if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") {
+        if trimmed.hasPrefix("https://") {
             let base = trimmed.hasSuffix("/") ? trimmed : "\(trimmed)/"
             candidates.append(base)
-        } else {
+        } else if !trimmed.contains("://") {
             let host = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             candidates.append("https://\(host):7443/")
             candidates.append("https://\(host)/")
         }
 
         for base in candidates {
+            guard validateViewerURL(base) != nil else { continue }
             let infoStr = base.hasSuffix("/") ? "\(base)api/info" : "\(base)/api/info"
             guard let url = URL(string: infoStr) else { continue }
             var req = URLRequest(url: url)
@@ -47,10 +64,15 @@ enum HeadscaleClient {
         return ["reachable": false, "url": candidates.first ?? rawURL]
     }
 
-    static func fetchHeadscaleNodes(serverURL: String, apiKey: String) async throws -> [[String: Any]] {
+    static func fetchHeadscaleNodes(
+        serverURL: String,
+        apiKey: String,
+        magicDnsSuffix: String = ""
+    ) async throws -> [[String: Any]] {
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)/api/v1/node") else {
+        guard let url = URL(string: "\(base)/api/v1/node"),
+              let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http") else {
             throw NSError(domain: "SyRemote", code: 1, userInfo: [NSLocalizedDescriptionKey: "无效的 Headscale 地址"])
         }
         var req = URLRequest(url: url)
@@ -69,6 +91,10 @@ enum HeadscaleClient {
             return []
         }
 
+        let cleanSuffix = magicDnsSuffix
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+
         return rawNodes.compactMap { node in
             let id = String(describing: node["id"] ?? "")
             let givenName = (node["givenName"] as? String) ?? (node["name"] as? String) ?? "unknown"
@@ -79,9 +105,15 @@ enum HeadscaleClient {
             let validTags = (node["validTags"] as? [String]) ?? []
             let tags = Array(Set(forcedTags + validTags))
 
-            // Prefer full DNS name when present; fallback to givenName or IPv4
-            let dnsName = (node["dnsName"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                ?? givenName
+            var dnsName = ((node["dnsName"] as? String) ?? "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            if dnsName.isEmpty {
+                if !cleanSuffix.isEmpty && !givenName.contains(".") {
+                    dnsName = "\(givenName).\(cleanSuffix)"
+                } else {
+                    dnsName = givenName
+                }
+            }
 
             return [
                 "id": id,

@@ -157,6 +157,10 @@ private struct RemoteWebViewRepresentable: UIViewRepresentable {
     let url: URL
     let bridge: ViewerWebBridge
 
+    func makeCoordinator() -> NavCoordinator {
+        NavCoordinator(allowedHost: url.host?.lowercased() ?? "")
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
@@ -168,10 +172,33 @@ private struct RemoteWebViewRepresentable: UIViewRepresentable {
         wv.backgroundColor = UIColor(red: 13 / 255, green: 16 / 255, blue: 22 / 255, alpha: 1)
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
+        wv.navigationDelegate = context.coordinator
         bridge.webView = wv
         wv.load(URLRequest(url: url))
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class NavCoordinator: NSObject, WKNavigationDelegate {
+        let allowedHost: String
+
+        init(allowedHost: String) {
+            self.allowedHost = allowedHost
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let target = navigationAction.request.url,
+                  target.scheme?.lowercased() == "https",
+                  target.host?.lowercased() == allowedHost else {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
 }

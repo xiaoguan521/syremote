@@ -208,6 +208,10 @@
               <label for="ios-hs-apikey">Headscale API Key</label>
               <input id="ios-hs-apikey" type="password" autocomplete="off" placeholder="留空仅使用手动保存的电脑列表" />
             </div>
+            <div class="form-group">
+              <label for="ios-hs-domain">MagicDNS 域名后缀 (推荐填写，用于匹配 HTTPS 证书)</label>
+              <input id="ios-hs-domain" type="text" placeholder="例如：tail.201807.xyz" />
+            </div>
             <div class="btn-pair">
               <button type="button" id="btn-save-hs-sync" class="btn btn-primary">保存并同步</button>
               <button type="button" id="btn-clear-hs-sync" class="btn btn-outline">清除配置</button>

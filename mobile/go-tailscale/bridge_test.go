@@ -101,3 +101,31 @@ func TestParseAndroidInterfacesJSON(t *testing.T) {
 		t.Fatalf("unexpected parsed interfaces: %+v", ifaces)
 	}
 }
+
+func TestValidateViewerURL(t *testing.T) {
+	valid := []string{
+		"https://studio-rtx4090.tail.201807.xyz:7443/",
+		"https://macbook.tail.201807.xyz/",
+		"https://100.64.0.8:7443/",
+	}
+	for _, u := range valid {
+		if !ValidateViewerURL(u) {
+			t.Fatalf("expected valid viewer URL: %s", u)
+		}
+	}
+
+	invalid := []string{
+		"http://studio-rtx4090.tail.201807.xyz:7443/",
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"https://user:pass@studio.tail.201807.xyz:7443/",
+		"https://127.0.0.1:7443/",
+		"https://studio.tail.201807.xyz:8080/",
+	}
+	for _, u := range invalid {
+		if ValidateViewerURL(u) {
+			t.Fatalf("expected invalid viewer URL to be rejected: %s", u)
+		}
+	}
+}
+

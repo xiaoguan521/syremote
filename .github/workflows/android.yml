@@ -78,8 +78,26 @@ jobs:
           gomobile bind -v -target=android/arm64,android/arm -androidapi=26 -o ../android/app/libs/syremote-tailscale.aar .
           ls -lh ../android/app/libs/syremote-tailscale.aar
 
+      - name: Prepare optional fixed release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/syremote-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "SYREMOTE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "Configured fixed Android release keystore for in-place upgrades."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to debug signing."
+          fi
+
       - name: Build Android APK
         working-directory: mobile/android
+        env:
+          SYREMOTE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SYREMOTE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SYREMOTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Stage Android APK and SHA256SUMS-android.txt

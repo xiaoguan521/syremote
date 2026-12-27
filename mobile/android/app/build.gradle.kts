@@ -19,11 +19,36 @@ android {
         }
     }
 
+    val keystorePath = System.getenv("SYREMOTE_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("SYREMOTE_KEYSTORE_PASSWORD")
+    val keyAliasName = System.getenv("SYREMOTE_KEY_ALIAS")
+    val keyPasswordVal = System.getenv("SYREMOTE_KEY_PASSWORD")
+    val hasReleaseKeystore = !keystorePath.isNullOrBlank() &&
+        file(keystorePath).exists() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyPasswordVal.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordVal
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Sign with debug key when no custom release keystore is provided in CI
-            signingConfig = signingConfigs.getByName("debug")
+            // Use fixed release keystore when configured in CI Secrets so APKs support in-place upgrades
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

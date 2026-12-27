@@ -413,9 +413,31 @@ function renderDevices() {
   container.replaceChildren(...nodes);
 }
 
-async function refreshAndroid() {
+function callAndroidDevicesAsync() {
+  if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.requestDevicesAsync === 'function') {
+    return new Promise((resolve, reject) => {
+      const id = `and_${iosSeq++}`;
+      iosPending.set(id, { resolve, reject });
+      try {
+        window.SyRemoteAndroid.requestDevicesAsync(id);
+      } catch (err) {
+        iosPending.delete(id);
+        reject(err);
+      }
+      setTimeout(() => {
+        if (iosPending.has(id)) {
+          iosPending.delete(id);
+          reject(new Error('Android bridge timeout'));
+        }
+      }, 10000);
+    });
+  }
   const raw = window.SyRemoteAndroid.getDevicesJSON();
-  const res = JSON.parse(raw || '{}');
+  return Promise.resolve(JSON.parse(raw || '{}'));
+}
+
+async function refreshAndroid() {
+  const res = (await callAndroidDevicesAsync()) || {};
   state.config = res.config || {};
   state.quota = res.quota || null;
   state.vpnActive = Boolean(res.vpnActive);
@@ -590,6 +612,7 @@ function setupUIForPlatform() {
   const hsCfg = loadHsSyncConfig();
   if (hsCfg.serverUrl) $('ios-hs-url').value = hsCfg.serverUrl;
   if (hsCfg.apiKey) $('ios-hs-apikey').value = hsCfg.apiKey;
+  if (hsCfg.magicDnsSuffix) $('ios-hs-domain').value = hsCfg.magicDnsSuffix;
 }
 
 function setupEvents() {
@@ -716,7 +739,8 @@ function setupEvents() {
   $('btn-save-hs-sync').addEventListener('click', async () => {
     const serverUrl = $('ios-hs-url').value.trim().replace(/\/+$/, '');
     const apiKey = $('ios-hs-apikey').value.trim();
-    saveHsSyncConfig({ serverUrl, apiKey });
+    const magicDnsSuffix = $('ios-hs-domain').value.trim().replace(/^\.+|\.+$/g, '');
+    saveHsSyncConfig({ serverUrl, apiKey, magicDnsSuffix });
     $('ios-sync-feedback').textContent = '正在同步 Headscale 节点...';
     await refresh(true);
     $('ios-sync-feedback').textContent = `同步完成，当前共 ${state.devices.length} 台设备`;
@@ -724,9 +748,10 @@ function setupEvents() {
   });
 
   $('btn-clear-hs-sync').addEventListener('click', () => {
-    saveHsSyncConfig({ serverUrl: '', apiKey: '' });
+    saveHsSyncConfig({ serverUrl: '', apiKey: '', magicDnsSuffix: '' });
     $('ios-hs-url').value = '';
     $('ios-hs-apikey').value = '';
+    $('ios-hs-domain').value = '';
     $('ios-sync-feedback').textContent = '已清除 Headscale 自动同步配置';
     refresh(true);
   });

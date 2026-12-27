@@ -265,6 +265,29 @@ func candidateDeviceURLs(dnsName string) []string {
 	}
 }
 
+func validateViewerURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("viewer url must use https")
+	}
+	if u.User != nil {
+		return fmt.Errorf("viewer url must not contain credentials")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return fmt.Errorf("viewer url host is invalid")
+	}
+	port := u.Port()
+	if port != "" && port != "443" && port != "7443" {
+		return fmt.Errorf("viewer url port %s is not allowed", port)
+	}
+	return nil
+}
+
 func probeDeviceURLs(ctx context.Context, client *http.Client, dnsName string) ProbeResultDTO {
 	urls := candidateDeviceURLs(dnsName)
 	for _, base := range urls {

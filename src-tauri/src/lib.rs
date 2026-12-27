@@ -1,4 +1,5 @@
 pub mod core;
+mod tray;
 
 use crate::core::config::SyRemoteConfig;
 use crate::core::host::{host_health_check, HostManager};
@@ -15,7 +16,7 @@ use crate::core::tailscale::{
 };
 use crate::core::updater::{
     check_github_release, download_verified_portable_update, launch_windows_portable_swap,
-    UpdateCheckResult, DEFAULT_RELEASES_API,
+    open_release_in_browser, UpdateCheckResult, DEFAULT_RELEASES_API,
 };
 use crate::core::winjob::WindowsJobObject;
 use futures_util::future::join_all;
@@ -29,9 +30,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::menu::CheckMenuItem;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -41,10 +40,10 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-struct AppState {
+pub(crate) struct AppState {
     paths: AppPaths,
     http_client: reqwest::Client,
-    config: Mutex<SyRemoteConfig>,
+    pub(crate) config: Mutex<SyRemoteConfig>,
     quota: Mutex<RelayQuotaTracker>,
     host: Mutex<HostManager>,
     daemon_child: Mutex<Option<Child>>,
@@ -52,8 +51,8 @@ struct AppState {
     last_daemon_hint: Mutex<String>,
     last_serve_hint: Mutex<String>,
     known_peer_hosts: Mutex<HashSet<String>>,
-    tray_host_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
-    is_quitting: AtomicBool,
+    pub(crate) tray_host_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    pub(crate) is_quitting: AtomicBool,
     quota_expiry_in_flight: AtomicBool,
     viewer_counter: AtomicU64,
 }
@@ -704,7 +703,7 @@ impl AppState {
         }
     }
 
-    fn cleanup_on_quit(&self, app: &AppHandle) {
+    pub(crate) fn cleanup_on_quit(&self, app: &AppHandle) {
         close_all_viewer_windows(app);
         let _ = self.host.lock().unwrap().stop(false);
         // Restore OS DNS and firewall rules cleanly before terminating our managed daemon.
@@ -804,7 +803,7 @@ impl AppState {
         }
     }
 
-    async fn toggle_host_internal(
+    pub(crate) async fn toggle_host_internal(
         &self,
         app: &AppHandle,
         enabled: bool,
@@ -1206,16 +1205,13 @@ async fn install_update(
     app: AppHandle,
 ) -> Result<InstallUpdateResult, String> {
     let current = app.package_info().version.to_string();
-
-    let Some(target_portable_exe) = state.paths.portable_exe.clone() else {
-        return Err("请前往 GitHub Releases 页面下载最新版本覆盖安装".into());
-    };
+    let is_portable = state.paths.portable_exe.is_some();
 
     let check = check_github_release(
         &state.http_client,
         &current,
         DEFAULT_RELEASES_API,
-        true,
+        is_portable,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -1223,10 +1219,22 @@ async fn install_update(
     if !check.update_available {
         return Ok(InstallUpdateResult {
             started: false,
-            mode: "portable".into(),
+            mode: if is_portable { "portable" } else { "installed" }.into(),
             message: format!("当前已是最新版本 v{current}"),
         });
     }
+
+    let Some(target_portable_exe) = state.paths.portable_exe.clone() else {
+        open_release_in_browser(&check.release_url).map_err(|e| e.to_string())?;
+        return Ok(InstallUpdateResult {
+            started: true,
+            mode: "browser".into(),
+            message: format!(
+                "已在浏览器打开 v{} 发布页，请下载对应安装包覆盖升级",
+                check.latest_version
+            ),
+        });
+    };
 
     let updates_dir = state.paths.data_dir.join("updates");
     let pending = download_verified_portable_update(&state.http_client, &check, &updates_dir)
@@ -1249,102 +1257,6 @@ async fn install_update(
         mode: "portable".into(),
         message: format!("已校验 SHA-256，正在更新至 v{} 并重启...", check.latest_version),
     })
-}
-
-fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
-    let host_checked = state.config.lock().unwrap().host_enabled;
-
-    let show_i = MenuItem::with_id(app, "show", "打开 SyRemote", true, None::<&str>)?;
-    let host_i = CheckMenuItem::with_id(
-        app,
-        "toggle_host",
-        "允许其他设备控制本机 (Host)",
-        true,
-        host_checked,
-        None::<&str>,
-    )?;
-    let refresh_i = MenuItem::with_id(app, "refresh", "刷新设备列表", true, None::<&str>)?;
-    let update_i = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
-    let quit_i = MenuItem::with_id(app, "quit", "退出 SyRemote", true, None::<&str>)?;
-
-    *state.tray_host_item.lock().unwrap() = Some(host_i.clone());
-
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show_i,
-            &PredefinedMenuItem::separator(app)?,
-            &host_i,
-            &refresh_i,
-            &update_i,
-            &PredefinedMenuItem::separator(app)?,
-            &quit_i,
-        ],
-    )?;
-
-    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
-        .or_else(|_| Image::from_bytes(include_bytes!("../icons/icon.png")))?;
-
-    TrayIconBuilder::with_id("syremote-tray")
-        .icon(icon)
-        .tooltip("SyRemote — 组网与远程桌面")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let state = app.state::<Arc<AppState>>().inner().clone();
-            match event.id().as_ref() {
-                "show" => {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
-                }
-                "toggle_host" => {
-                    let next = !state.config.lock().unwrap().host_enabled;
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = state.toggle_host_internal(&app_clone, next).await;
-                    });
-                }
-                "refresh" => {
-                    let _ = app.emit("syremote:trigger-refresh", ());
-                }
-                "check_update" => {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
-                    let _ = app.emit("syremote:trigger-update-check", ());
-                }
-                "quit" => {
-                    state.is_quitting.store(true, Ordering::SeqCst);
-                    state.cleanup_on_quit(app);
-                    app.exit(0);
-                }
-                _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                if let Some(win) = app.get_webview_window("main") {
-                    if win.is_visible().unwrap_or(false) {
-                        let _ = win.hide();
-                    } else {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
-                }
-            }
-        })
-        .build(app)?;
-
-    Ok(())
 }
 
 fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
@@ -1539,7 +1451,7 @@ pub fn run() {
             });
 
             app.manage(state.clone());
-            if let Err(err) = setup_tray(app.handle(), &state) {
+            if let Err(err) = tray::setup_tray(app.handle(), &state) {
                 append_crash_log("TRAY_WARN", &err.to_string());
             }
             spawn_background_tasks(app.handle().clone(), state);

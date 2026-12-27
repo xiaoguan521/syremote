@@ -55,6 +55,21 @@ class RemoteViewerActivity : AppCompatActivity() {
 
         val remoteUrl = intent.getStringExtra(EXTRA_URL) ?: ""
         val remoteTitle = intent.getStringExtra(EXTRA_TITLE) ?: "远程桌面"
+        val parsedUri = android.net.Uri.parse(remoteUrl)
+        val allowedHost = parsedUri.host?.lowercase() ?: ""
+        val port = parsedUri.port
+        val validUrl = parsedUri.scheme.equals("https", ignoreCase = true) &&
+            parsedUri.userInfo.isNullOrEmpty() &&
+            allowedHost.isNotBlank() &&
+            allowedHost != "localhost" &&
+            allowedHost != "127.0.0.1" &&
+            allowedHost != "::1" &&
+            (port == -1 || port == 443 || port == 7443)
+
+        if (!validUrl) {
+            finish()
+            return
+        }
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0D1016"))
@@ -73,7 +88,17 @@ class RemoteViewerActivity : AppCompatActivity() {
                 displayZoomControls = false
                 cacheMode = WebSettings.LOAD_DEFAULT
             }
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): Boolean {
+                    val u = request?.url ?: return true
+                    val ok = u.scheme.equals("https", ignoreCase = true) &&
+                        u.host.equals(allowedHost, ignoreCase = true)
+                    return !ok
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     // Grant audio/video/protected-media permissions for WebRTC remote session
@@ -93,9 +118,7 @@ class RemoteViewerActivity : AppCompatActivity() {
         root.addView(buildFloatingTouchBar(remoteTitle))
         setContentView(root)
 
-        if (remoteUrl.startsWith("https://") || remoteUrl.startsWith("http://")) {
-            webView.loadUrl(remoteUrl)
-        }
+        webView.loadUrl(remoteUrl)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {

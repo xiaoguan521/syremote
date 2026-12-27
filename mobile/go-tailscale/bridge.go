@@ -331,6 +331,26 @@ func UpdateInterfaces(interfacesJSON string) error {
 	return nil
 }
 
+// OnNetworkChanged updates Android interfaces and rebinds WireGuard sockets on Wi-Fi/5G switches.
+func OnNetworkChanged(interfacesJSON string) error {
+	if err := UpdateInterfaces(interfacesJSON); err != nil {
+		return err
+	}
+	rt.mu.Lock()
+	lb := rt.backend
+	rt.mu.Unlock()
+	if lb != nil {
+		lb.DebugRebind()
+	}
+	logLine("Network link changed; rebinding WireGuard sockets")
+	return nil
+}
+
+// ValidateViewerURL returns true only for strict https TailRemote URLs on port 443 or 7443.
+func ValidateViewerURL(raw string) bool {
+	return validateViewerURL(raw) == nil
+}
+
 // NotifyVPNGranted triggers VPN reconfiguration after Android VpnService permission is granted.
 func NotifyVPNGranted() error {
 	rt.mu.Lock()

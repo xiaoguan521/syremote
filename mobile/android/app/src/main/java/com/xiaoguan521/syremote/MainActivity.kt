@@ -17,7 +17,9 @@ import android.webkit.WebViewClient
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import syremotets.Syremotets
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -27,6 +29,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var pendingAfterVpnPermission: (() -> Unit)? = null
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val pollExecutor = Executors.newSingleThreadExecutor()
 
     private val vpnConsentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -59,8 +63,8 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(AndroidBridge(), "SyRemoteAndroid")
 
-        // Initialize embedded Go backend early so status & saved profile load immediately
-        Thread {
+        // Initialize embedded Go backend early so saved profile loads immediately
+        bgExecutor.execute {
             try {
                 val dataDir = filesDir.resolve("tailscale").absolutePath
                 val host = Build.MODEL.replace(Regex("[^a-zA-Z0-9-]"), "-").lowercase().ifBlank { "syremote-android" }
@@ -69,9 +73,15 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 Log.e(TAG, "Early Go init error", e)
             }
-        }.start()
+        }
 
         webView.loadUrl("file:///android_asset/www/index.html")
+    }
+
+    override fun onDestroy() {
+        bgExecutor.shutdown()
+        pollExecutor.shutdown()
+        super.onDestroy()
     }
 
     private fun ensureVpnPermissionAndRun(block: () -> Unit) {
@@ -86,13 +96,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnService() {
+        SyRemoteVpnService.resetBindLatchIfNotActive()
         val intent = Intent(this, SyRemoteVpnService::class.java).apply {
             action = SyRemoteVpnService.ACTION_START
         }
         ContextCompat.startForegroundService(this, intent)
     }
 
+    private fun resolveJsPromise(requestId: String, ok: Boolean, rawJsonOrError: String) {
+        val safeId = requestId.replace("'", "")
+        val payloadLiteral = if (ok) rawJsonOrError else JSONObject.quote(rawJsonOrError)
+        val js = "window.__syremoteNativeResolve && window.__syremoteNativeResolve('$safeId', $ok, $payloadLiteral);"
+        runOnUiThread {
+            if (!isDestroyed) {
+                webView.evaluateJavascript(js, null)
+            }
+        }
+    }
+
     inner class AndroidBridge {
+        @JavascriptInterface
+        fun requestDevicesAsync(requestId: String) {
+            pollExecutor.execute {
+                try {
+                    Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
+                    val json = Syremotets.getDevicesJSON()
+                    resolveJsPromise(requestId, true, json)
+                } catch (e: Exception) {
+                    resolveJsPromise(requestId, false, e.message ?: "status error")
+                }
+            }
+        }
+
         @JavascriptInterface
         fun getDevicesJSON(): String {
             return try {
@@ -116,8 +151,10 @@ class MainActivity : AppCompatActivity() {
         fun enroll(loginServer: String, authKey: String, hostname: String) {
             runOnUiThread {
                 ensureVpnPermissionAndRun {
-                    Thread {
+                    bgExecutor.execute {
                         try {
+                            // Wait for SyRemoteVpnService to bind PlatformCallback before enrolling
+                            SyRemoteVpnService.awaitEngineBound(5000L)
                             Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
                             Syremotets.enroll(loginServer, authKey, hostname)
                             Syremotets.notifyVPNGranted()
@@ -127,7 +164,7 @@ class MainActivity : AppCompatActivity() {
                         } catch (e: Exception) {
                             Log.e(TAG, "Enroll failed", e)
                         }
-                    }.start()
+                    }
                 }
             }
         }
@@ -136,8 +173,9 @@ class MainActivity : AppCompatActivity() {
         fun connect() {
             runOnUiThread {
                 ensureVpnPermissionAndRun {
-                    Thread {
+                    bgExecutor.execute {
                         try {
+                            SyRemoteVpnService.awaitEngineBound(5000L)
                             Syremotets.connect()
                             Syremotets.notifyVPNGranted()
                             runOnUiThread {
@@ -146,14 +184,14 @@ class MainActivity : AppCompatActivity() {
                         } catch (e: Exception) {
                             Log.e(TAG, "Connect failed", e)
                         }
-                    }.start()
+                    }
                 }
             }
         }
 
         @JavascriptInterface
         fun disconnect() {
-            Thread {
+            bgExecutor.execute {
                 try {
                     Syremotets.disconnect()
                     val stopIntent = Intent(this@MainActivity, SyRemoteVpnService::class.java).apply {
@@ -163,12 +201,12 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     Log.e(TAG, "Disconnect failed", e)
                 }
-            }.start()
+            }
         }
 
         @JavascriptInterface
         fun logout() {
-            Thread {
+            bgExecutor.execute {
                 try {
                     Syremotets.logout()
                     val stopIntent = Intent(this@MainActivity, SyRemoteVpnService::class.java).apply {
@@ -178,18 +216,18 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     Log.e(TAG, "Logout failed", e)
                 }
-            }.start()
+            }
         }
 
         @JavascriptInterface
         fun setExitNode(target: String) {
-            Thread {
+            bgExecutor.execute {
                 try {
                     Syremotets.setExitNode(target)
                 } catch (e: Exception) {
                     Log.e(TAG, "SetExitNode failed", e)
                 }
-            }.start()
+            }
         }
 
         @JavascriptInterface
@@ -211,6 +249,10 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openRemoteViewer(url: String, title: String) {
+            if (!Syremotets.validateViewerURL(url)) {
+                Log.w(TAG, "Blocked invalid remote viewer URL: $url")
+                return
+            }
             runOnUiThread {
                 val intent = Intent(this@MainActivity, RemoteViewerActivity::class.java).apply {
                     putExtra(RemoteViewerActivity.EXTRA_URL, url)
