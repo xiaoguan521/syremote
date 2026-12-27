@@ -12,10 +12,12 @@
       {
         "label": "main",
         "title": "SyRemote — 组网与远程桌面",
-        "width": 1000,
+        "width": 1080,
         "height": 740,
-        "minWidth": 780,
+        "minWidth": 800,
         "minHeight": 560,
+        "decorations": false,
+        "shadow": true,
         "resizable": true,
         "center": true
       }

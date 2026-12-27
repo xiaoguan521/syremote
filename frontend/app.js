@@ -1,12 +1,13 @@
 'use strict';
 
 /**
- * SyRemote Tauri v2 Frontend Application.
- * - Uses Tauri v2 IPC (`window.__TAURI__.core.invoke`) and events.
- * - Zero untrusted innerHTML interpolation (all node/peer strings via textContent).
- * - Prominent Host switch + Headscale ACL tags ("谁控制谁靠开关和 ACL 定").
- * - Native <dialog> confirmations & popover="manual" toast notifications.
- * - Built-in auto-updater UI for portable single-file & installed modes.
+ * SyRemote Tauri v2 Frontend Application (UU Remote PC Style).
+ * - Uses Tauri v2 IPC (`window.__TAURI__.core.invoke`), window API, and events.
+ * - Zero untrusted DOM HTML insertion (all node/peer strings via textContent & createElementNS).
+ * - Default dark tech theme with persisted manual light/dark toggle.
+ * - Frameless custom titlebar controls (minimize / toggle-maximize / close-to-tray).
+ * - Compact monitor-preview cards with hover connect overlay, double-click connect,
+ *   native <dialog> device details/actions, and collapsible offline <details> group.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -14,6 +15,9 @@ const $ = (id) => document.getElementById(id);
 const tauriCore = window.__TAURI__ && window.__TAURI__.core;
 const tauriEvent = window.__TAURI__ && window.__TAURI__.event;
 const tauriClipboard = window.__TAURI__ && window.__TAURI__.clipboardManager;
+const tauriWindowApi = window.__TAURI__ && window.__TAURI__.window;
+
+const THEME_STORAGE_KEY = 'syremote-theme';
 
 async function invoke(cmd, args = {}) {
   if (!tauriCore || typeof tauriCore.invoke !== 'function') {
@@ -46,7 +50,95 @@ const state = {
   refreshing: false,
   timer: null,
   lastUpdateCheck: null,
+  offlineGroupOpen: false,
+  detailDevice: null,
 };
+
+// --- Theme Management (Default Dark + Manual Toggle) ---
+function applyTheme(theme) {
+  const normalized = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = normalized;
+  const btn = $('theme-toggle-btn');
+  const label = $('theme-toggle-label');
+  if (btn) {
+    btn.setAttribute('aria-pressed', normalized === 'dark' ? 'true' : 'false');
+    btn.title = normalized === 'dark' ? '当前深色模式，点击切换浅色' : '当前浅色模式，点击切换深色';
+  }
+  if (label) {
+    label.textContent = normalized === 'dark' ? '深色' : '浅色';
+  }
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function initTheme() {
+  let saved = 'dark';
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') {
+      saved = stored;
+    }
+  } catch {
+    // ignore
+  }
+  applyTheme(saved);
+}
+
+// --- Frameless Window Controls ---
+function getCurrentTauriWindow() {
+  if (tauriWindowApi && typeof tauriWindowApi.getCurrentWindow === 'function') {
+    return tauriWindowApi.getCurrentWindow();
+  }
+  return null;
+}
+
+function setupWindowControls() {
+  const minBtn = $('win-min-btn');
+  const maxBtn = $('win-max-btn');
+  const closeBtn = $('win-close-btn');
+
+  if (minBtn) {
+    minBtn.addEventListener('click', async () => {
+      const win = getCurrentTauriWindow();
+      if (win && typeof win.minimize === 'function') {
+        await win.minimize();
+      }
+    });
+  }
+
+  if (maxBtn) {
+    maxBtn.addEventListener('click', async () => {
+      const win = getCurrentTauriWindow();
+      if (win && typeof win.toggleMaximize === 'function') {
+        await win.toggleMaximize();
+      }
+    });
+  }
+
+  if (closeBtn) {
+    closeBtn.addEventListener('click', async () => {
+      const win = getCurrentTauriWindow();
+      if (win && typeof win.close === 'function') {
+        // Main window CloseRequested hides to tray unless quitting from tray
+        await win.close();
+      }
+    });
+  }
+
+  const topbar = document.querySelector('.workspace-topbar');
+  if (topbar) {
+    topbar.addEventListener('dblclick', async (e) => {
+      if (e.target.closest('button, input, a')) return;
+      const win = getCurrentTauriWindow();
+      if (win && typeof win.toggleMaximize === 'function') {
+        await win.toggleMaximize();
+      }
+    });
+  }
+}
 
 // --- Native Modal Confirmation Dialog ---
 function confirmAction(title, message, confirmLabel = '确定') {
@@ -156,7 +248,7 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-// --- Safe SVG Icon Builders (zero innerHTML) ---
+// --- Safe SVG Icon Builders (zero untrusted DOM HTML) ---
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function svgEl(tag, attrs = {}) {
@@ -199,7 +291,6 @@ function createDeviceOsIcon(kind) {
   });
 
   if (kind === 'macos') {
-    // Sleek laptop / MacBook silhouette
     svg.append(
       svgEl('rect', { x: 4, y: 4, width: 16, height: 11, rx: 2 }),
       svgEl('path', { d: 'M2 18.5h20' }),
@@ -207,14 +298,12 @@ function createDeviceOsIcon(kind) {
       svgEl('path', { d: 'M15 15v3.5' }),
     );
   } else if (kind === 'linux') {
-    // Terminal workstation icon
     svg.append(
       svgEl('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }),
       svgEl('path', { d: 'm7.5 10 3 2.5-3 2.5' }),
       svgEl('path', { d: 'M12.5 15h4' }),
     );
   } else {
-    // Desktop monitor icon (Windows / general)
     svg.append(
       svgEl('rect', { x: 2.5, y: 3.5, width: 19, height: 13.5, rx: 2.5 }),
       svgEl('path', { d: 'M8 20.5h8' }),
@@ -226,10 +315,10 @@ function createDeviceOsIcon(kind) {
   return svg;
 }
 
-function createRemoteActionIcon() {
+function createRemoteActionIcon(size = 15) {
   const svg = svgEl('svg', {
-    width: 15,
-    height: 15,
+    width: size,
+    height: size,
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
@@ -247,21 +336,169 @@ function createRemoteActionIcon() {
   return svg;
 }
 
-// --- Device Card (UU Remote Monitor-Preview Style) ---
-function createDeviceCard(device, currentExitNode) {
-  const card = document.createElement('article');
-  card.className = device.online ? 'device-card' : 'device-card is-offline';
+function createMoreIcon() {
+  const svg = svgEl('svg', {
+    width: 15,
+    height: 15,
+    viewBox: '0 0 24 24',
+    fill: 'currentColor',
+    'aria-hidden': 'true',
+  });
+  svg.append(
+    svgEl('circle', { cx: 5, cy: 12, r: 2 }),
+    svgEl('circle', { cx: 12, cy: 12, r: 2 }),
+    svgEl('circle', { cx: 19, cy: 12, r: 2 }),
+  );
+  return svg;
+}
 
-  const reachable = Boolean(device.probe && device.probe.reachable);
+// --- Shared Device Actions ---
+function isDeviceCurrentExit(device, currentExitNode) {
+  return Boolean(
+    currentExitNode && (
+      currentExitNode === device.dnsName ||
+      currentExitNode === device.ipv4 ||
+      (Array.isArray(device.ips) && device.ips.includes(currentExitNode))
+    ),
+  );
+}
+
+async function connectToDevice(device) {
+  if (!device || !device.probe || !device.probe.reachable || !device.probe.url) {
+    showToast(device && device.online ? '该设备未开启被控或受 ACL 限制' : '设备当前离线');
+    return;
+  }
+  try {
+    await invoke('open_device', {
+      rawUrl: device.probe.url,
+      title: device.hostName || device.dnsName,
+    });
+    showToast(`正在连接到 ${device.hostName || device.dnsName}...`);
+  } catch (err) {
+    showToast(`无法打开远程窗口: ${err}`);
+  }
+}
+
+async function toggleExitNodeForDevice(device, isCurrentExit, btnEl) {
+  if (btnEl) btnEl.disabled = true;
+  try {
+    if (isCurrentExit) {
+      await invoke('set_exit_node', { target: '', allowLan: true });
+      showToast('已取消出口节点');
+    } else {
+      await invoke('set_exit_node', {
+        target: device.dnsName || device.ipv4,
+        allowLan: true,
+      });
+      showToast(`已将 ${device.hostName || device.dnsName} 设为出口节点`);
+    }
+    await refresh();
+  } catch (err) {
+    showToast(`设置出口节点失败: ${err}`);
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+// --- Device Detail Native <dialog> ---
+function openDeviceDetail(device, currentExitNode) {
+  state.detailDevice = device;
+  const dialog = $('device-detail-dialog');
+  const reachable = Boolean(device.probe && device.probe.reachable && device.probe.url);
   const isSelf = Boolean(state.status && state.status.selfNode && state.status.selfNode.id === device.id);
-  const isCurrentExit = Boolean(currentExitNode && (
-    currentExitNode === device.dnsName ||
-    currentExitNode === device.ipv4 ||
-    (Array.isArray(device.ips) && device.ips.includes(currentExitNode))
-  ));
-  const osKind = detectOsKind(device.os);
+  const isCurrentExit = isDeviceCurrentExit(device, currentExitNode);
 
-  // Top Monitor Preview Banner
+  $('detail-title').textContent = device.hostName || device.dnsName || '未知节点';
+  $('detail-os-badge').textContent = device.os || '未知';
+
+  const statusBadge = $('detail-status-badge');
+  statusBadge.textContent = device.online ? '在线' : '离线';
+  statusBadge.className = `tag ${device.online ? 'tag-online' : 'tag-offline'}`;
+
+  const connBadge = $('detail-conn-badge');
+  if (device.online) {
+    connBadge.classList.remove('hidden');
+    connBadge.className = `tag ${device.isDirect ? 'tag-direct' : 'tag-relay'}`;
+    connBadge.textContent = device.isDirect
+      ? '直连 · 免流量'
+      : (device.relay ? `DERP (${device.relay}) · 计中转` : '中继 · 计中转');
+  } else {
+    connBadge.classList.add('hidden');
+  }
+
+  $('detail-ip').textContent = device.ipv4 || '-';
+  $('detail-dns').textContent = device.dnsName || '-';
+  $('detail-dns').title = device.dnsName || '';
+
+  const remoteEl = $('detail-remote');
+  remoteEl.textContent = reachable
+    ? '已就绪 (可控制)'
+    : (device.online ? '未开启被控或 ACL 限制' : '设备离线');
+  remoteEl.style.color = reachable ? 'var(--success)' : 'var(--text-muted)';
+
+  const tagsEl = $('detail-tags');
+  const tagNodes = [];
+  if (isCurrentExit) {
+    const ex = document.createElement('span');
+    ex.className = 'tag tag-exit';
+    ex.textContent = '当前出口';
+    tagNodes.push(ex);
+  } else if (device.exitNodeOption) {
+    const exOpt = document.createElement('span');
+    exOpt.className = 'tag tag-acl';
+    exOpt.textContent = '支持出口';
+    tagNodes.push(exOpt);
+  }
+  if (Array.isArray(device.tags)) {
+    for (const t of device.tags) {
+      const pill = document.createElement('span');
+      pill.className = 'tag tag-acl';
+      pill.textContent = t;
+      tagNodes.push(pill);
+    }
+  }
+  if (tagNodes.length > 0) {
+    tagsEl.replaceChildren(...tagNodes);
+  } else {
+    const none = document.createElement('span');
+    none.className = 'muted small';
+    none.textContent = '无标签';
+    tagsEl.replaceChildren(none);
+  }
+
+  const connectBtn = $('detail-connect-btn');
+  connectBtn.classList.toggle('hidden', !reachable);
+
+  const exitBtn = $('detail-exit-btn');
+  const showExit = Boolean(device.exitNodeOption && device.online && !isSelf);
+  exitBtn.classList.toggle('hidden', !showExit);
+  if (showExit) {
+    exitBtn.textContent = isCurrentExit ? '取消使用此出口节点' : '设为此设备作为出口';
+  }
+
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+// --- Compact UU Remote Preview Device Card ---
+function createDeviceCard(device, currentExitNode) {
+  const reachable = Boolean(device.probe && device.probe.reachable && device.probe.url);
+  const isCurrentExit = isDeviceCurrentExit(device, currentExitNode);
+  const osKind = detectOsKind(device.os);
+  const displayName = device.hostName || device.dnsName || '未知节点';
+
+  const card = document.createElement('article');
+  card.className = `device-card${device.online ? '' : ' is-offline'}${reachable ? ' is-controllable' : ''}`;
+
+  if (reachable) {
+    card.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      connectToDevice(device);
+    });
+  }
+
+  // Top Monitor Wallpaper Preview Banner
   const banner = document.createElement('div');
   banner.className = `device-screen-banner${osKind === 'macos' ? ' os-macos' : osKind === 'linux' ? ' os-linux' : ''}`;
 
@@ -273,176 +510,121 @@ function createDeviceCard(device, currentExitNode) {
   onlineTag.textContent = device.online ? '在线' : '离线';
   topBadges.appendChild(onlineTag);
 
+  const rightBadges = document.createElement('div');
+  rightBadges.className = 'screen-badges-right';
+
+  if (isCurrentExit) {
+    const exitTag = document.createElement('span');
+    exitTag.className = 'tag tag-exit';
+    exitTag.textContent = '当前出口';
+    rightBadges.appendChild(exitTag);
+  }
+
   if (device.online) {
     const connTag = document.createElement('span');
     connTag.className = `tag ${device.isDirect ? 'tag-direct' : 'tag-relay'}`;
     connTag.textContent = device.isDirect
-      ? '直连 · 免流量'
-      : (device.relay ? `DERP (${device.relay})` : '中继 · 计中转');
-    topBadges.appendChild(connTag);
+      ? '直连'
+      : (device.relay ? `DERP · ${device.relay}` : '中继');
+    connTag.title = device.isDirect ? 'P2P 直连免流量' : '经 DERP 中转，计入 200 MB 额度';
+    rightBadges.appendChild(connTag);
   }
+  topBadges.appendChild(rightBadges);
 
   const centerIcon = document.createElement('div');
   centerIcon.className = 'screen-center-icon';
   centerIcon.appendChild(createDeviceOsIcon(osKind));
 
-  banner.append(topBadges, centerIcon);
+  // Hover / Focus-Within Connect Overlay
+  const overlay = document.createElement('div');
+  overlay.className = 'screen-hover-overlay';
+
+  if (reachable) {
+    const connectBtn = document.createElement('button');
+    connectBtn.type = 'button';
+    connectBtn.className = 'btn-overlay-connect';
+    const textSpan = document.createElement('span');
+    textSpan.textContent = '发起远程控制';
+    connectBtn.append(createRemoteActionIcon(14), textSpan);
+    connectBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      connectToDevice(device);
+    });
+
+    const subhint = document.createElement('span');
+    subhint.className = 'overlay-subhint';
+    subhint.textContent = '双击卡片也可直连';
+    overlay.append(connectBtn, subhint);
+  } else {
+    const statusPill = document.createElement('span');
+    statusPill.className = 'overlay-status-pill';
+    statusPill.textContent = device.online ? '未开启被控或 ACL 限制' : '设备当前离线';
+    overlay.appendChild(statusPill);
+  }
+
+  banner.append(topBadges, centerIcon, overlay);
   card.appendChild(banner);
 
-  // Card Body
-  const body = document.createElement('div');
-  body.className = 'device-card-body';
+  // Compact Footer Strip
+  const footer = document.createElement('div');
+  footer.className = 'device-card-footer';
 
-  // Title Row
-  const titleRow = document.createElement('div');
-  titleRow.className = 'device-title-row';
+  const footerMain = document.createElement('div');
+  footerMain.className = 'device-footer-main';
 
-  const displayName = device.hostName || device.dnsName || '未知节点';
+  const nameLine = document.createElement('div');
+  nameLine.className = 'device-name-line';
   const nameEl = document.createElement('div');
   nameEl.className = 'device-name';
   nameEl.title = displayName;
   nameEl.textContent = displayName;
+  nameLine.appendChild(nameEl);
 
-  const osPill = document.createElement('span');
-  osPill.className = 'os-pill';
-  osPill.textContent = device.os || '未知';
-
-  titleRow.append(nameEl, osPill);
-  body.appendChild(titleRow);
-
-  // Secondary Tags (Exit Node + ACL Tags)
-  const extraTags = [];
-  if (isCurrentExit) {
-    const exitTag = document.createElement('span');
-    exitTag.className = 'tag tag-exit';
-    exitTag.textContent = '当前出口';
-    extraTags.push(exitTag);
-  } else if (device.exitNodeOption) {
-    const exitOptTag = document.createElement('span');
-    exitOptTag.className = 'tag';
-    exitOptTag.textContent = '支持出口';
-    extraTags.push(exitOptTag);
+  const submeta = document.createElement('div');
+  submeta.className = 'device-submeta';
+  const metaParts = [];
+  if (device.ipv4) metaParts.push(device.ipv4);
+  if (device.os) metaParts.push(device.os);
+  if (Array.isArray(device.tags) && device.tags.length > 0) {
+    metaParts.push(device.tags[0]);
   }
+  const metaText = metaParts.join(' · ') || device.dnsName || '未知信息';
+  submeta.textContent = metaText;
+  submeta.title = [device.ipv4, device.dnsName, ...(device.tags || [])].filter(Boolean).join(' | ');
 
-  if (Array.isArray(device.tags)) {
-    for (const aclTag of device.tags) {
-      const pill = document.createElement('span');
-      pill.className = 'tag tag-acl';
-      pill.textContent = aclTag;
-      extraTags.push(pill);
-    }
-  }
+  footerMain.append(nameLine, submeta);
 
-  if (extraTags.length > 0) {
-    const tags = document.createElement('div');
-    tags.className = 'device-tags';
-    tags.append(...extraTags);
-    body.appendChild(tags);
-  }
+  const footerActions = document.createElement('div');
+  footerActions.className = 'device-footer-actions';
 
-  // Info List
-  const infoList = document.createElement('div');
-  infoList.className = 'device-info-list';
-
-  if (device.ipv4) {
-    const row = document.createElement('div');
-    row.className = 'device-info-item';
-    const label = document.createElement('span');
-    label.textContent = '虚拟 IP';
-    const val = document.createElement('strong');
-    val.className = 'code-val';
-    val.textContent = device.ipv4;
-    row.append(label, val);
-    infoList.appendChild(row);
-  }
-
-  if (device.dnsName) {
-    const row = document.createElement('div');
-    row.className = 'device-info-item';
-    const label = document.createElement('span');
-    label.textContent = '域名';
-    const val = document.createElement('span');
-    val.title = device.dnsName;
-    val.textContent = device.dnsName;
-    row.append(label, val);
-    infoList.appendChild(row);
-  }
-
-  const remoteRow = document.createElement('div');
-  remoteRow.className = 'device-info-item';
-  const remoteLabel = document.createElement('span');
-  remoteLabel.textContent = '远控状态';
-  const remoteVal = document.createElement('span');
-  remoteVal.style.color = reachable ? 'var(--success)' : 'var(--text-muted)';
-  remoteVal.style.fontWeight = reachable ? '600' : '400';
-  remoteVal.textContent = reachable
-    ? '已就绪 (可控制)'
-    : (device.online ? '未开启被控或 ACL 限制' : '设备离线');
-  remoteRow.append(remoteLabel, remoteVal);
-  infoList.appendChild(remoteRow);
-
-  body.appendChild(infoList);
-
-  // Actions
-  const actions = document.createElement('div');
-  actions.className = 'device-actions';
-
-  if (reachable && device.probe && device.probe.url) {
-    const connectBtn = document.createElement('button');
-    connectBtn.type = 'button';
-    connectBtn.className = 'btn-remote-cta';
-    const btnText = document.createElement('span');
-    btnText.textContent = '发起远程控制';
-    connectBtn.append(createRemoteActionIcon(), btnText);
-    connectBtn.addEventListener('click', async () => {
-      try {
-        await invoke('open_device', {
-          rawUrl: device.probe.url,
-          title: device.hostName || device.dnsName,
-        });
-        showToast(`正在连接到 ${device.hostName || device.dnsName}...`);
-      } catch (err) {
-        showToast(`无法打开远程窗口: ${err}`);
-      }
+  if (reachable) {
+    const quickBtn = document.createElement('button');
+    quickBtn.type = 'button';
+    quickBtn.className = 'card-icon-btn primary';
+    quickBtn.title = `远控 ${displayName}`;
+    quickBtn.setAttribute('aria-label', `发起远程控制 ${displayName}`);
+    quickBtn.appendChild(createRemoteActionIcon(14));
+    quickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      connectToDevice(device);
     });
-    actions.appendChild(connectBtn);
-  } else {
-    const disabledPill = document.createElement('div');
-    disabledPill.className = 'btn-remote-disabled';
-    disabledPill.textContent = device.online ? '暂不可远控' : '设备已离线';
-    actions.appendChild(disabledPill);
+    footerActions.appendChild(quickBtn);
   }
 
-  if (device.exitNodeOption && device.online && !isSelf) {
-    const exitBtn = document.createElement('button');
-    exitBtn.type = 'button';
-    exitBtn.className = isCurrentExit ? 'btn btn-outline btn-sm' : 'btn btn-ghost btn-sm';
-    exitBtn.textContent = isCurrentExit ? '取消使用此出口节点' : '设为此设备作为出口';
-    exitBtn.addEventListener('click', async () => {
-      exitBtn.disabled = true;
-      try {
-        if (isCurrentExit) {
-          await invoke('set_exit_node', { target: '', allowLan: true });
-          showToast('已取消出口节点');
-        } else {
-          await invoke('set_exit_node', {
-            target: device.dnsName || device.ipv4,
-            allowLan: true,
-          });
-          showToast(`已将 ${device.hostName} 设为出口节点`);
-        }
-        await refresh();
-      } catch (err) {
-        showToast(`设置出口节点失败: ${err}`);
-      } finally {
-        exitBtn.disabled = false;
-      }
-    });
-    actions.appendChild(exitBtn);
-  }
+  const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.className = 'card-icon-btn';
+  moreBtn.title = '查看详情与出口节点设置';
+  moreBtn.setAttribute('aria-label', `${displayName} 详情与更多操作`);
+  moreBtn.appendChild(createMoreIcon());
+  moreBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openDeviceDetail(device, currentExitNode);
+  });
+  footerActions.appendChild(moreBtn);
 
-  body.appendChild(actions);
-  card.appendChild(body);
+  footer.append(footerMain, footerActions);
+  card.appendChild(footer);
   return card;
 }
 
@@ -485,7 +667,47 @@ function renderDevices() {
     return;
   }
 
-  container.replaceChildren(...filtered.map((d) => createDeviceCard(d, currentExitNode)));
+  // Sort controllable online devices first for instant access
+  const onlineDevices = filtered
+    .filter((d) => d.online)
+    .sort((a, b) => Number(Boolean(b.probe && b.probe.reachable)) - Number(Boolean(a.probe && a.probe.reachable)));
+  const offlineDevices = filtered.filter((d) => !d.online);
+
+  const nodes = [];
+
+  if (onlineDevices.length > 0) {
+    const onlineGrid = document.createElement('div');
+    onlineGrid.className = 'devices-grid';
+    onlineGrid.append(...onlineDevices.map((d) => createDeviceCard(d, currentExitNode)));
+    nodes.push(onlineGrid);
+  }
+
+  if (offlineDevices.length > 0) {
+    const details = document.createElement('details');
+    details.className = 'offline-group';
+    // Auto-open if user is searching or if there are no online devices; otherwise preserve toggle state
+    details.open = Boolean(state.offlineGroupOpen || query || onlineDevices.length === 0);
+    details.addEventListener('toggle', () => {
+      if (!query && onlineDevices.length > 0) {
+        state.offlineGroupOpen = details.open;
+      }
+    });
+
+    const summary = document.createElement('summary');
+    summary.textContent = `离线设备 (${offlineDevices.length})`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'offline-grid-wrap';
+    const offlineGrid = document.createElement('div');
+    offlineGrid.className = 'devices-grid';
+    offlineGrid.append(...offlineDevices.map((d) => createDeviceCard(d, currentExitNode)));
+    wrap.appendChild(offlineGrid);
+
+    details.append(summary, wrap);
+    nodes.push(details);
+  }
+
+  container.replaceChildren(...nodes);
 }
 
 function renderHostQuickSwitch(hostEnabled, hostHealthy) {
@@ -495,11 +717,14 @@ function renderHostQuickSwitch(hostEnabled, hostHealthy) {
   btn.classList.toggle('off', !hostEnabled);
   btn.setAttribute('aria-pressed', hostEnabled ? 'true' : 'false');
   if (!hostEnabled) {
-    label.textContent = '仅主控 (禁被控)';
+    label.textContent = '仅主控';
+    btn.title = '当前仅主控模式（拒绝一切远控接入），点击开启允许被控';
   } else if (hostHealthy) {
-    label.textContent = '允许被控 · 运行中';
+    label.textContent = '已允许';
+    btn.title = '允许被控 · 运行中，点击切换为仅主控模式';
   } else {
-    label.textContent = '允许被控';
+    label.textContent = '被控中';
+    btn.title = '已开启允许被控（服务启动中），点击切换为仅主控模式';
   }
 }
 
@@ -515,7 +740,7 @@ function renderQuota(quota) {
   const pill = $('header-quota-pill');
   if (pill) {
     pill.textContent = quota.expired
-      ? `中转已耗尽 (${limitStr})`
+      ? `中转耗尽 (${limitStr})`
       : `中转 ${usedStr} / ${limitStr}`;
     pill.className = `quota-pill${severity}`;
   }
@@ -523,7 +748,7 @@ function renderQuota(quota) {
   const sideFill = $('sidebar-quota-fill');
   if (sideFill) {
     sideFill.style.width = `${pct}%`;
-    sideFill.className = `sidebar-quota-fill${severity}`;
+    sideFill.className = `hero-quota-fill${severity}`;
   }
 
   const alertEl = $('quota-expired-alert');
@@ -566,7 +791,7 @@ function syncLocalHeroCard({ online, hostname, ipv4, dnsName, hostEnabled, hostH
   if (heroName) heroName.textContent = online ? (hostname || '本机设备') : '未入网';
   if (heroIp) heroIp.textContent = online ? (ipv4 || '-') : '-';
   if (heroDns) {
-    const dnsText = online ? (dnsName || '已入网') : '请先在「入网与更新」加入网络';
+    const dnsText = online ? (dnsName || '已入网') : '请先在「入网」加入网络';
     heroDns.textContent = dnsText;
     heroDns.title = dnsText;
   }
@@ -632,7 +857,7 @@ async function refresh(isManual = false) {
         $('service-alert-msg').textContent = devRes.daemonHint;
       } else if (devRes.serviceStatus === 'STOPPED' || devRes.serviceStatus === 'NOT_INSTALLED') {
         $('service-alert').classList.remove('hidden');
-        $('service-alert-msg').textContent = '内置网络守护进程尚未启动，可在「入网与更新」中加入网络或点击右侧启动';
+        $('service-alert-msg').textContent = '内置网络守护进程尚未启动，可在「入网」中加入网络或点击右侧启动';
       } else {
         $('service-alert').classList.add('hidden');
       }
@@ -829,7 +1054,54 @@ async function copyLocalRemoteUrl() {
   }
 }
 
+function setupDetailDialogEvents() {
+  const dialog = $('device-detail-dialog');
+  $('detail-close-btn').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+
+  $('detail-copy-ip').addEventListener('click', async () => {
+    const ip = $('detail-ip').textContent;
+    if (ip && ip !== '-') {
+      await copyText(ip);
+      showToast('已复制设备虚拟 IP');
+    }
+  });
+
+  $('detail-copy-dns').addEventListener('click', async () => {
+    const dns = $('detail-dns').textContent;
+    if (dns && dns !== '-') {
+      await copyText(dns);
+      showToast('已复制 MagicDNS 域名');
+    }
+  });
+
+  $('detail-connect-btn').addEventListener('click', async () => {
+    const device = state.detailDevice;
+    dialog.close();
+    if (device) await connectToDevice(device);
+  });
+
+  $('detail-exit-btn').addEventListener('click', async () => {
+    const device = state.detailDevice;
+    if (!device) return;
+    const currentExitNode = (state.config && state.config.exitNode) || '';
+    const isCurrentExit = isDeviceCurrentExit(device, currentExitNode);
+    await toggleExitNodeForDevice(device, isCurrentExit, $('detail-exit-btn'));
+    dialog.close();
+  });
+}
+
 function setupEvents() {
+  setupWindowControls();
+  setupDetailDialogEvents();
+
+  $('theme-toggle-btn').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    applyTheme(next);
+  });
+
   $('refresh-btn').addEventListener('click', () => refresh(true));
   $('device-search').addEventListener('input', renderDevices);
   $('filter-online-only').addEventListener('change', renderDevices);
@@ -1024,6 +1296,7 @@ function startPolling() {
 }
 
 async function init() {
+  initTheme();
   setupTabs();
   setupEvents();
   await loadMeta();

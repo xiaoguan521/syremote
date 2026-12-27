@@ -1,17 +1,17 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light dark" />
+  <meta name="color-scheme" content="dark light" />
   <title>SyRemote — 极速组网与远程桌面</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Sidebar Navigation (UU Remote Desktop Style) -->
+    <!-- Compact UU-Style Left Icon Rail (76px) -->
     <aside class="app-sidebar" aria-label="侧边导航栏">
-      <div class="sidebar-brand">
+      <div class="rail-brand" data-tauri-drag-region title="SyRemote — 极速直连 · 安全远控">
         <div class="brand-logo" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <rect width="20" height="14" x="2" y="3" rx="3"/>
@@ -20,86 +20,85 @@
             <path d="M9.5 10l2 2 3.5-3.5"/>
           </svg>
         </div>
-        <div class="brand-meta">
-          <div class="brand-title-row">
-            <span class="brand-name">SyRemote</span>
-            <span class="version-chip" id="header-version-chip">v0.2.4</span>
-          </div>
-          <span class="brand-sub">极速直连 · 安全远控</span>
-        </div>
       </div>
 
-      <!-- Primary Vertical Navigation -->
+      <!-- Primary Compact Vertical Navigation -->
       <nav class="sidebar-nav" aria-label="主导航">
-        <button type="button" class="nav-tab active" data-tab="tab-devices" aria-current="page">
+        <button type="button" class="nav-tab active" data-tab="tab-devices" aria-current="page" title="我的设备">
           <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect width="20" height="14" x="2" y="3" rx="2.5"/>
               <path d="M8 21h8"/>
               <path d="M12 17v4"/>
             </svg>
           </span>
-          <span class="nav-label">我的设备</span>
+          <span class="nav-label">设备</span>
           <span class="nav-badge" id="online-count">0</span>
         </button>
 
-        <button type="button" class="nav-tab" data-tab="tab-local">
+        <button type="button" class="nav-tab" data-tab="tab-local" title="本机与权限">
           <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
               <path d="m9 12 2 2 4-4"/>
             </svg>
           </span>
-          <span class="nav-label">本机与权限</span>
+          <span class="nav-label">本机</span>
         </button>
 
-        <button type="button" class="nav-tab" data-tab="tab-network">
+        <button type="button" class="nav-tab" data-tab="tab-network" title="入网与更新">
           <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="10"/>
               <path d="M2 12h20"/>
               <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
             </svg>
           </span>
-          <span class="nav-label">入网与更新</span>
+          <span class="nav-label">入网</span>
         </button>
       </nav>
 
-      <!-- Bottom Quick Status Panel -->
+      <!-- Bottom Quick Controls -->
       <div class="sidebar-footer">
-        <div class="sidebar-quota-card" title="直连 P2P 免费不计流量；DERP 中转达 200 MB 自动注销">
-          <div class="sidebar-quota-top">
-            <span class="sidebar-quota-title">中转额度</span>
-            <span class="sidebar-quota-tag">直连免计</span>
-          </div>
-          <span id="header-quota-pill" class="quota-pill">中转 0 B / 200 MB</span>
-          <div class="sidebar-quota-track" aria-hidden="true">
-            <div class="sidebar-quota-fill" id="sidebar-quota-fill" style="width: 0%"></div>
-          </div>
-        </div>
-
-        <button type="button" id="header-host-btn" class="host-quick-pill" title="点击快速切换是否允许其他设备控制本机（谁控制谁由本开关 + Headscale ACL 共同决定）" aria-pressed="true">
+        <button type="button" id="header-host-btn" class="rail-host-btn" title="点击快速切换是否允许其他设备控制本机（谁控制谁由本开关 + Headscale ACL 共同决定）" aria-pressed="true">
           <span class="host-pill-dot" id="header-host-dot"></span>
-          <span id="header-host-label">允许被控</span>
+          <span id="header-host-label" class="rail-host-label">允许被控</span>
+        </button>
+
+        <button type="button" id="theme-toggle-btn" class="rail-icon-btn" title="切换深色 / 浅色外观" aria-label="切换深色或浅色外观" aria-pressed="true">
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2"/><path d="M12 20v2"/>
+            <path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/>
+            <path d="M2 12h2"/><path d="M20 12h2"/>
+            <path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+          <span class="rail-btn-caption" id="theme-toggle-label">深色</span>
         </button>
       </div>
     </aside>
 
     <!-- Right Workspace Column -->
     <div class="app-workspace">
-      <!-- Slim Top Utility Bar -->
-      <header class="workspace-topbar">
-        <div class="topbar-left">
-          <h1 class="page-title" id="page-title">我的设备</h1>
+      <!-- Integrated Frameless Custom Titlebar (UU Remote Single-Bar Style) -->
+      <header class="workspace-topbar" data-tauri-drag-region>
+        <div class="topbar-left" data-tauri-drag-region>
+          <span class="topbar-brand" data-tauri-drag-region>SyRemote</span>
+          <span class="version-chip" id="header-version-chip" data-tauri-drag-region>v0.2.4</span>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <h1 class="page-title" id="page-title" data-tauri-drag-region>我的设备</h1>
           <div class="status-capsule" id="header-status">
             <span class="status-dot dot-gray" id="header-dot"></span>
             <span id="header-status-text">正在检查网络...</span>
           </div>
         </div>
 
-        <div class="topbar-actions">
+        <div class="topbar-right">
           <button type="button" id="refresh-btn" class="topbar-btn" title="立即刷新 (Ctrl+R)" aria-label="立即刷新">
-            <svg id="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg id="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
               <path d="M3 3v5h5"/>
               <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
@@ -107,6 +106,28 @@
             </svg>
             <span>刷新</span>
           </button>
+
+          <span class="topbar-divider" aria-hidden="true"></span>
+
+          <!-- Frameless Window Controls -->
+          <div class="window-controls" aria-label="窗口控制">
+            <button type="button" id="win-min-btn" class="win-ctrl-btn" title="最小化" aria-label="最小化窗口">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                <line x1="2" y1="6" x2="10" y2="6"/>
+              </svg>
+            </button>
+            <button type="button" id="win-max-btn" class="win-ctrl-btn" title="最大化 / 还原" aria-label="最大化或还原窗口">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+                <rect x="2" y="2" width="8" height="8" rx="1.2"/>
+              </svg>
+            </button>
+            <button type="button" id="win-close-btn" class="win-ctrl-btn win-ctrl-close" title="最小化到托盘" aria-label="隐藏窗口到系统托盘">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/>
+                <line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -139,13 +160,13 @@
           <button type="button" id="btn-banner-update" class="btn btn-sm btn-primary">前往更新</button>
         </aside>
 
-        <!-- VIEW 1: My Devices (UU Remote Hero + Device Grid) -->
+        <!-- VIEW 1: My Devices (UU Remote Compact Hero + Compact Preview Grid) -->
         <section id="tab-devices" class="tab-panel active" aria-label="我的设备">
-          <!-- UU Remote Signature Top Local-Device Banner -->
+          <!-- Compact Local Device & Relay Quota Strip -->
           <div class="local-hero-card">
             <div class="local-hero-info">
               <div class="local-hero-icon" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <rect width="20" height="14" x="2" y="3" rx="2.5"/>
                   <path d="M8 21h8"/>
                   <path d="M12 17v4"/>
@@ -153,32 +174,44 @@
               </div>
               <div class="local-hero-text">
                 <div class="local-hero-row">
-                  <span class="local-hero-label">本机设备</span>
+                  <span class="local-hero-label">本机</span>
                   <strong class="local-hero-name" id="hero-hostname">未入网</strong>
-                  <span class="status-pill pill-gray" id="hero-host-pill">未就绪</span>
+                  <span class="status-pill pill-gray" id="hero-host-pill">未连接</span>
                 </div>
                 <div class="local-hero-meta">
-                  <span class="hero-ip-label">虚拟 IP：</span>
                   <span class="code-val" id="hero-ipv4">-</span>
                   <span class="meta-sep" aria-hidden="true">·</span>
-                  <span class="code-val hero-dns" id="hero-dns">请先在「入网与更新」加入网络</span>
+                  <span class="code-val hero-dns" id="hero-dns">请先在「入网」加入网络</span>
                 </div>
               </div>
             </div>
 
-            <div class="local-hero-actions">
-              <button type="button" id="btn-hero-copy-ip" class="btn btn-outline btn-sm">复制 IP</button>
-              <button type="button" id="btn-hero-copy-url" class="btn btn-primary btn-sm">复制控制链接</button>
+            <div class="local-hero-right">
+              <div class="hero-quota-box" title="P2P 直连免流量；DERP 中转达 200 MB 自动注销">
+                <div class="hero-quota-row">
+                  <span id="header-quota-pill" class="quota-pill">中转 0 B / 200 MB</span>
+                  <span class="hero-quota-tag">直连免计</span>
+                </div>
+                <div class="hero-quota-track" aria-hidden="true">
+                  <div class="hero-quota-fill" id="sidebar-quota-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div class="local-hero-actions">
+                <button type="button" id="btn-hero-copy-ip" class="btn btn-outline btn-sm">复制 IP</button>
+                <button type="button" id="btn-hero-copy-url" class="btn btn-primary btn-sm">复制控制链接</button>
+              </div>
             </div>
           </div>
 
           <!-- Filter Toolbar -->
           <div class="panel-toolbar">
             <div class="search-box">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
               <input type="text" id="device-search" placeholder="搜索设备名称、IP、ACL 标签、系统..." aria-label="搜索设备" />
             </div>
             <div class="filter-group">
+              <span class="toolbar-tip">双击在线卡片快速远控</span>
               <label class="filter-chip">
                 <input type="checkbox" id="filter-online-only" />
                 <span>仅看在线</span>
@@ -190,8 +223,8 @@
             </div>
           </div>
 
-          <!-- UU-Style Device Cards Grid -->
-          <div id="devices-container" class="devices-grid">
+          <!-- UU-Style Compact Preview Device Cards Container (Online Grid + Collapsible Offline) -->
+          <div id="devices-container" class="devices-sections">
             <div class="loading-state">
               <div class="spinner"></div>
               <p>正在扫描同网络内的可远控设备...</p>
@@ -422,6 +455,52 @@
       </main>
     </div>
   </div>
+
+  <!-- Device Details & More Actions Native Dialog -->
+  <dialog id="device-detail-dialog" class="detail-dialog" aria-labelledby="detail-title">
+    <div class="detail-dialog-header">
+      <div class="detail-title-wrap">
+        <h2 id="detail-title">设备详情</h2>
+        <span class="os-pill" id="detail-os-badge">-</span>
+      </div>
+      <button type="button" id="detail-close-btn" class="icon-close-btn" aria-label="关闭设备详情">×</button>
+    </div>
+
+    <div class="detail-badges-row">
+      <span class="tag" id="detail-status-badge">在线</span>
+      <span class="tag" id="detail-conn-badge">直连 · 免流量</span>
+    </div>
+
+    <div class="detail-info-rows">
+      <div class="info-row">
+        <span class="info-label">虚拟 IP</span>
+        <div class="inline-copy-group">
+          <span class="info-val code-val" id="detail-ip">-</span>
+          <button type="button" class="btn-copy" id="detail-copy-ip">复制</button>
+        </div>
+      </div>
+      <div class="info-row">
+        <span class="info-label">MagicDNS 域名</span>
+        <div class="inline-copy-group">
+          <span class="info-val code-val" id="detail-dns">-</span>
+          <button type="button" class="btn-copy" id="detail-copy-dns">复制</button>
+        </div>
+      </div>
+      <div class="info-row">
+        <span class="info-label">远控状态</span>
+        <span class="info-val" id="detail-remote">-</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">ACL 标签</span>
+        <div class="tag-list-inline" id="detail-tags"></div>
+      </div>
+    </div>
+
+    <div class="detail-dialog-actions">
+      <button type="button" id="detail-exit-btn" class="btn btn-outline hidden">设为此设备作为出口</button>
+      <button type="button" id="detail-connect-btn" class="btn btn-primary hidden">发起远程控制</button>
+    </div>
+  </dialog>
 
   <!-- Native Modal Confirmation Dialog -->
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
