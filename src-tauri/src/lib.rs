@@ -1111,8 +1111,12 @@ async fn toggle_host(
     state.toggle_host_internal(&app, enabled).await
 }
 
+fn is_allowed_viewer_navigation(target_url: &url::Url, allowed_origin: &url::Origin) -> bool {
+    target_url.origin() == *allowed_origin || target_url.as_str() == "about:blank"
+}
+
 #[tauri::command]
-fn open_device(
+async fn open_device(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     raw_url: String,
@@ -1136,13 +1140,21 @@ fn open_device(
             .unwrap_or("Remote Desktop")
     );
 
-    // Note: capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
-    // receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
+    // Note:
+    // 1. This command MUST be `async` (runs off the Win32 UI thread); calling
+    //    WebviewWindowBuilder::build() in a sync command deadlocks WebView2 on Windows
+    //    and leaves a permanent blank white window (tauri-apps/wry#583).
+    // 2. capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
+    //    receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(validated.clone()))
         .title(win_title)
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 600.0)
-        .on_navigation(move |target_url| target_url.origin() == allowed_origin)
+        .center()
+        .focused(true)
+        .background_color(tauri::window::Color(9, 9, 11, 255))
+        .disable_drag_drop_handler()
+        .on_navigation(move |target_url| is_allowed_viewer_navigation(target_url, &allowed_origin))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
         .map_err(|e| format!("无法打开远程窗口: {e}"))?;
@@ -1508,8 +1520,32 @@ fn shell_quote(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_quote;
+    use super::{is_allowed_viewer_navigation, shell_quote};
     use tauri::image::Image;
+    use url::Url;
+
+    #[test]
+    fn viewer_navigation_allows_same_origin_and_about_blank() {
+        let base = Url::parse("https://mac-mini.tail.201807.xyz:7443/").unwrap();
+        let allowed = base.origin();
+
+        assert!(is_allowed_viewer_navigation(
+            &Url::parse("https://mac-mini.tail.201807.xyz:7443/session").unwrap(),
+            &allowed
+        ));
+        assert!(is_allowed_viewer_navigation(
+            &Url::parse("about:blank").unwrap(),
+            &allowed
+        ));
+        assert!(!is_allowed_viewer_navigation(
+            &Url::parse("https://mac-mini.tail.201807.xyz/").unwrap(),
+            &allowed
+        ));
+        assert!(!is_allowed_viewer_navigation(
+            &Url::parse("https://evil.example.com/").unwrap(),
+            &allowed
+        ));
+    }
 
     #[test]
     fn shell_quote_handles_spaces_and_single_quotes() {

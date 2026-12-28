@@ -1287,13 +1287,24 @@ function setupEvents() {
 
   $('input-auth-key').addEventListener('paste', async (e) => {
     const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
-    if (text.includes('://') && (text.includes('key=') || text.includes('authkey='))) {
+    const trimmed = text.trim();
+    const looksLikeInvite =
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.includes('://') && /(?:^|[?&\s])(key|authkey|auth_key)=/i.test(trimmed));
+    if (looksLikeInvite) {
       e.preventDefault();
-      if (await applySmartParse(text)) showToast('已自动解析一次性邀请链接');
+      if (await applySmartParse(trimmed)) showToast('已自动解析一次性邀请链接');
     }
   });
 
   $('btn-enroll').addEventListener('click', async () => {
+    const rawKeyInput = $('input-auth-key').value.trim();
+    if (
+      (rawKeyInput.startsWith('{') && rawKeyInput.endsWith('}')) ||
+      (rawKeyInput.includes('://') && /(?:^|[?&\s])(key|authkey|auth_key)=/i.test(rawKeyInput))
+    ) {
+      await applySmartParse(rawKeyInput);
+    }
     const loginServer = $('input-login-server').value.trim();
     const authKey = $('input-auth-key').value.trim();
     const hostname = $('input-hostname').value.trim();
