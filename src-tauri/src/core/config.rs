@@ -16,8 +16,8 @@ pub struct SyRemoteConfig {
     pub hostname: String,
 
     /// Whether this machine allows incoming remote desktop control (TailRemote Host + Serve).
-    /// "谁控制谁靠开关和 ACL 定" — toggle OFF for controller-only mode.
-    #[serde(default = "default_true")]
+    /// Defaults to false (controller-only) so users must explicitly confirm before exposing remote access.
+    #[serde(default)]
     pub host_enabled: bool,
 
     /// HTTPS ports exposed via `tailscale serve` (443 primary bare domain, 7443 compat).
@@ -58,7 +58,7 @@ impl Default for SyRemoteConfig {
         Self {
             login_server: String::new(),
             hostname: String::new(),
-            host_enabled: true,
+            host_enabled: false,
             serve_ports: DEFAULT_SERVE_PORTS.to_vec(),
             exit_node: String::new(),
             advertise_exit_node: false,

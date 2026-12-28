@@ -56,10 +56,19 @@ pub(crate) fn setup_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Resul
                 }
                 "toggle_host" => {
                     let next = !state.config.lock().unwrap().host_enabled;
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = state.toggle_host_internal(&app_clone, next).await;
-                    });
+                    if next {
+                        state.sync_tray_host_checked(false);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                        let _ = app.emit("syremote:request-enable-host", ());
+                    } else {
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = state.toggle_host_internal(&app_clone, false).await;
+                        });
+                    }
                 }
                 "refresh" => {
                     let _ = app.emit("syremote:trigger-refresh", ());
