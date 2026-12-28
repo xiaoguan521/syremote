@@ -11,8 +11,8 @@ android {
         applicationId = "com.xiaoguan521.syremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 205
-        versionName = "0.2.5"
+        versionCode = 206
+        versionName = "0.2.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

@@ -31,8 +31,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::CheckMenuItem;
+#[cfg(not(target_os = "windows"))]
 use tauri::webview::NewWindowResponse;
+#[cfg(not(target_os = "windows"))]
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+#[cfg(target_os = "windows")]
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -636,14 +640,35 @@ impl AppState {
             return;
         }
 
-        // Check whether Headscale/Tailscale provided HTTPS CertDomains before invoking serve.
-        if let Ok(raw) = self.fetch_status_raw(Duration::from_secs(5)).await {
-            if let Ok(parsed) = parse_status(&raw) {
-                if parsed.backend_state == "Running" && parsed.cert_domains.is_empty() {
-                    *self.last_serve_hint.lock().unwrap() = "控制面未下发 HTTPS 证书域名（CertDomains 为空），tailscale serve 无法启用远程被控 HTTPS 端口；请检查 Headscale 的 MagicDNS/TLS 配置并确认 ACL 放行 443/7443 端口".to_string();
-                    return;
+        // Wait briefly for tailscaled to finish transitioning out of NoState/Starting on boot.
+        let mut ready_status: Option<TailscaleStatus> = None;
+        for _ in 0..30 {
+            if let Ok(raw) = self.fetch_status_raw(Duration::from_secs(3)).await {
+                if let Ok(parsed) = parse_status(&raw) {
+                    if parsed.backend_state == "Running" {
+                        ready_status = Some(parsed);
+                        break;
+                    }
+                    if matches!(
+                        parsed.backend_state.as_str(),
+                        "NeedsLogin" | "Stopped" | "NeedsMachineAuth"
+                    ) {
+                        *self.last_serve_hint.lock().unwrap() = String::new();
+                        return;
+                    }
                 }
             }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        let Some(parsed) = ready_status else {
+            *self.last_serve_hint.lock().unwrap() = String::new();
+            return;
+        };
+
+        if parsed.cert_domains.is_empty() {
+            *self.last_serve_hint.lock().unwrap() = "控制面未下发 HTTPS 证书域名（CertDomains 为空），tailscale serve 无法启用远程被控 HTTPS 端口；请检查 Headscale 的 MagicDNS/TLS 配置并确认 ACL 放行 443/7443 端口".to_string();
+            return;
         }
 
         let mut any_ok = false;
@@ -1111,16 +1136,67 @@ async fn toggle_host(
     state.toggle_host_internal(&app, enabled).await
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn is_allowed_viewer_navigation(target_url: &url::Url, allowed_origin: &url::Origin) -> bool {
     target_url.origin() == *allowed_origin || target_url.as_str() == "about:blank"
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_app_mode_browser() -> Option<PathBuf> {
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+
+    let rel_candidates = [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Chromium\Application\chrome.exe",
+        r"Vivaldi\Application\vivaldi.exe",
+    ];
+
+    for rel in rel_candidates {
+        for root in &roots {
+            let candidate = root.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn open_windows_viewer_window(url: &url::Url) -> Result<(), String> {
+    if let Some(browser) = find_windows_app_mode_browser() {
+        let mut cmd = Command::new(&browser);
+        cmd.arg(format!("--app={}", url.as_str()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map_err(|e| format!("无法启动浏览器应用窗口 ({}): {e}", browser.display()))?;
+        return Ok(());
+    }
+
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法打开默认浏览器: {e}"))?;
+    Ok(())
 }
 
 #[tauri::command]
 async fn open_device(
     state: State<'_, Arc<AppState>>,
-    app: AppHandle,
+    #[cfg_attr(target_os = "windows", allow(unused_variables))] app: AppHandle,
     raw_url: String,
-    title: Option<String>,
+    #[cfg_attr(target_os = "windows", allow(unused_variables))] title: Option<String>,
 ) -> Result<OpenDeviceResult, String> {
     if state.quota.lock().unwrap().snapshot().expired {
         return Err("中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网".into());
@@ -1128,36 +1204,47 @@ async fn open_device(
 
     let known = state.known_peer_hosts.lock().unwrap().clone();
     let validated = validate_viewer_url(&raw_url, Some(&known)).map_err(|e| e.to_string())?;
-    let allowed_origin = validated.origin();
 
     let seq = state.viewer_counter.fetch_add(1, Ordering::Relaxed) + 1;
     let label = format!("viewer-{seq}");
-    let win_title = format!(
-        "SyRemote — {}",
-        title
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Remote Desktop")
-    );
 
-    // Note:
-    // 1. This command MUST be `async` (runs off the Win32 UI thread); calling
-    //    WebviewWindowBuilder::build() in a sync command deadlocks WebView2 on Windows
-    //    and leaves a permanent blank white window (tauri-apps/wry#583).
-    // 2. capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
-    //    receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(validated.clone()))
-        .title(win_title)
-        .inner_size(1280.0, 800.0)
-        .min_inner_size(800.0, 600.0)
-        .center()
-        .focused(true)
-        .background_color(tauri::window::Color(9, 9, 11, 255))
-        .disable_drag_drop_handler()
-        .on_navigation(move |target_url| is_allowed_viewer_navigation(target_url, &allowed_origin))
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()
-        .map_err(|e| format!("无法打开远程窗口: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, SyRemote runs elevated (UAC) for TUN networking; opening a second
+        // WebView2 window in an elevated process can freeze blank under UAC/Administrator
+        // Protection. Launching Chrome/Edge in standalone `--app=` mode matches TailRemote's
+        // native viewer window with full hardware video decoding and zero WebView2 deadlock.
+        open_windows_viewer_window(&validated)?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let allowed_origin = validated.origin();
+        let win_title = format!(
+            "SyRemote — {}",
+            title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Remote Desktop")
+        );
+
+        // capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
+        // receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(validated.clone()))
+            .title(win_title)
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(800.0, 600.0)
+            .center()
+            .focused(true)
+            .background_color(tauri::window::Color(9, 9, 11, 255))
+            .disable_drag_drop_handler()
+            .on_navigation(move |target_url| {
+                is_allowed_viewer_navigation(target_url, &allowed_origin)
+            })
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()
+            .map_err(|e| format!("无法打开远程窗口: {e}"))?;
+    }
 
     Ok(OpenDeviceResult {
         opened: true,
