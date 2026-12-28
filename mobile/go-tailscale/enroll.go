@@ -291,7 +291,7 @@ func validateViewerURL(raw string) error {
 func probeDeviceURLs(ctx context.Context, client *http.Client, dnsName string) ProbeResultDTO {
 	urls := candidateDeviceURLs(dnsName)
 	for _, base := range urls {
-		infoURL := strings.TrimRight(base, "/") + "/api/info"
+		infoURL := strings.TrimRight(base, "/") + "/api/device"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, infoURL, nil)
 		if err != nil {
 			continue
@@ -300,16 +300,28 @@ func probeDeviceURLs(ctx context.Context, client *http.Client, dnsName string) P
 		if err != nil {
 			continue
 		}
-		var body json.RawMessage
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			_ = json.NewDecoder(resp.Body).Decode(&body)
+		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
 			return ProbeResultDTO{
 				Reachable: true,
 				URL:       base,
 				Status:    resp.StatusCode,
-				Info:      body,
 			}
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			var obj map[string]any
+			var raw json.RawMessage
+			decErr := json.NewDecoder(resp.Body).Decode(&raw)
+			_ = resp.Body.Close()
+			if decErr == nil && json.Unmarshal(raw, &obj) == nil && obj != nil {
+				return ProbeResultDTO{
+					Reachable: true,
+					URL:       base,
+					Status:    resp.StatusCode,
+					Info:      raw,
+				}
+			}
+			continue
 		}
 		_ = resp.Body.Close()
 	}

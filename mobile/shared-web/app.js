@@ -345,10 +345,10 @@ function createDeviceCard(device) {
 function renderDevices() {
   const container = $('devices-container');
   const query = ($('device-search').value || '').trim().toLowerCase();
-  const onlineOnly = $('filter-online-only').checked;
-
+  const showAll = $('filter-online-only').checked;
   const filtered = state.devices.filter((d) => {
-    if (onlineOnly && !d.online) return false;
+    const isRemoteReady = Boolean((d.probe && d.probe.reachable && d.probe.url) || d.manualSaved);
+    if (!showAll && !isRemoteReady) return false;
     if (!query) return true;
     return (
       (d.hostName || '').toLowerCase().includes(query) ||

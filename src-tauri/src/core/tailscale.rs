@@ -509,6 +509,14 @@ fn is_valid_magic_dns_host(host: &str) -> bool {
     host.split('.').all(is_valid_hostname)
 }
 
+/// Returns true when a `/api/device` HTTP status + parsed JSON body matches a TailRemote host.
+fn is_tailremote_device_response(status: u16, info: Option<&Value>) -> bool {
+    if status == 401 {
+        return true;
+    }
+    (200..300).contains(&status) && info.is_some_and(Value::is_object)
+}
+
 /// Probes a peer's `/api/device` endpoint on 443 first, then 7443.
 pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Duration) -> ProbeResult {
     let urls = device_urls(node);
@@ -518,12 +526,14 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
             let status = resp.status().as_u16();
             if resp.status().is_success() || status == 401 {
                 let info = resp.json::<Value>().await.ok();
-                return ProbeResult {
-                    reachable: true,
-                    url: Some(base.clone()),
-                    status,
-                    info,
-                };
+                if is_tailremote_device_response(status, info.as_ref()) {
+                    return ProbeResult {
+                        reachable: true,
+                        url: Some(base.clone()),
+                        status,
+                        info,
+                    };
+                }
             }
         }
     }
@@ -632,5 +642,17 @@ mod tests {
         let redacted = redact_args(&args);
         assert!(redacted.iter().any(|a| a == "--auth-key=***"));
         assert!(!redacted.iter().any(|a| a.contains("secret")));
+    }
+
+    #[test]
+    fn probe_response_requires_json_object_or_401() {
+        assert!(is_tailremote_device_response(401, None));
+        assert!(is_tailremote_device_response(
+            200,
+            Some(&serde_json::json!({"hostname": "e490", "os": "windows"}))
+        ));
+        assert!(!is_tailremote_device_response(200, None));
+        assert!(!is_tailremote_device_response(200, Some(&serde_json::json!("not-an-object"))));
+        assert!(!is_tailremote_device_response(404, Some(&serde_json::json!({"error": "not found"}))));
     }
 }

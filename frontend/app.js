@@ -1,13 +1,12 @@
 'use strict';
 
 /**
- * SyRemote Tauri v2 Frontend Application (UU Remote PC Style).
- * - Uses Tauri v2 IPC (`window.__TAURI__.core.invoke`), window API, and events.
- * - Zero untrusted DOM HTML insertion (all node/peer strings via textContent & createElementNS).
- * - Default dark tech theme with persisted manual light/dark toggle.
- * - Frameless custom titlebar controls (minimize / toggle-maximize / close-to-tray).
- * - Compact monitor-preview cards with hover connect overlay, double-click connect,
- *   native <dialog> device details/actions, and collapsible offline <details> group.
+ * SyRemote Tauri v2 Desktop Frontend
+ * - Focused 2-tab workspace (Remote Devices + Settings); removes redundant Local tab.
+ * - Defaults strictly to TailRemote-enabled remote hosts (`scope = 'remote'`),
+ *   with an opt-in segmented toggle for all Tailscale peers (`scope = 'all'`).
+ * - Architectural miniature workstation preview cards (zero untrusted DOM HTML).
+ * - Persisted Obsidian Dark (default) / Porcelain Light themes + native <dialog> modals.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -46,7 +45,7 @@ const state = {
   config: null,
   status: null,
   devices: [],
-  onlineCount: 0,
+  scope: 'remote', // 'remote' (TailRemote-enabled only) | 'all' (all Tailscale peers)
   refreshing: false,
   timer: null,
   lastUpdateCheck: null,
@@ -54,7 +53,11 @@ const state = {
   detailDevice: null,
 };
 
-// --- Theme Management (Default Dark + Manual Toggle) ---
+function isDeviceControllable(device) {
+  return Boolean(device && device.online && device.probe && device.probe.reachable && device.probe.url);
+}
+
+// --- Theme Management (Obsidian Dark Default + Persisted Toggle) ---
 function applyTheme(theme) {
   const normalized = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = normalized;
@@ -103,28 +106,21 @@ function setupWindowControls() {
   if (minBtn) {
     minBtn.addEventListener('click', async () => {
       const win = getCurrentTauriWindow();
-      if (win && typeof win.minimize === 'function') {
-        await win.minimize();
-      }
+      if (win && typeof win.minimize === 'function') await win.minimize();
     });
   }
 
   if (maxBtn) {
     maxBtn.addEventListener('click', async () => {
       const win = getCurrentTauriWindow();
-      if (win && typeof win.toggleMaximize === 'function') {
-        await win.toggleMaximize();
-      }
+      if (win && typeof win.toggleMaximize === 'function') await win.toggleMaximize();
     });
   }
 
   if (closeBtn) {
     closeBtn.addEventListener('click', async () => {
       const win = getCurrentTauriWindow();
-      if (win && typeof win.close === 'function') {
-        // Main window CloseRequested hides to tray unless quitting from tray
-        await win.close();
-      }
+      if (win && typeof win.close === 'function') await win.close();
     });
   }
 
@@ -133,9 +129,7 @@ function setupWindowControls() {
     topbar.addEventListener('dblclick', async (e) => {
       if (e.target.closest('button, input, a')) return;
       const win = getCurrentTauriWindow();
-      if (win && typeof win.toggleMaximize === 'function') {
-        await win.toggleMaximize();
-      }
+      if (win && typeof win.toggleMaximize === 'function') await win.toggleMaximize();
     });
   }
 }
@@ -159,12 +153,11 @@ function confirmAction(title, message, confirmLabel = '确定') {
   });
 }
 
-// --- Toast Notification (popover="manual" + ariaNotify/live fallback) ---
+// --- Toast Notification (popover="manual" + ARIA live fallback) ---
 let toastTimer = null;
-function showToast(message, duration = 3500) {
+function showToast(message, duration = 3400) {
   const toast = $('toast');
-  const textEl = $('toast-text');
-  textEl.textContent = message;
+  $('toast-text').textContent = message;
 
   if (typeof document.ariaNotify === 'function') {
     document.ariaNotify(message);
@@ -180,15 +173,13 @@ function showToast(message, duration = 3500) {
 
   try {
     if (typeof toast.showPopover === 'function') {
-      if (toast.matches(':popover-open')) {
-        toast.hidePopover();
-      }
+      if (toast.matches(':popover-open')) toast.hidePopover();
       toast.showPopover();
     } else {
       toast.classList.add(':popover-open');
     }
   } catch {
-    // ignore if dialog is modal
+    // ignore if a modal dialog is open
   }
 
   clearTimeout(toastTimer);
@@ -197,6 +188,8 @@ function showToast(message, duration = 3500) {
     try {
       if (typeof toast.hidePopover === 'function' && toast.matches(':popover-open')) {
         toast.hidePopover();
+      } else {
+        toast.classList.remove(':popover-open');
       }
     } catch {
       // ignore
@@ -204,16 +197,14 @@ function showToast(message, duration = 3500) {
   }, duration);
 }
 
-// --- Navigation Tabs ---
+// --- Navigation Tabs (2 Focused Destinations) ---
 const PAGE_TITLES = {
-  'tab-devices': '我的设备',
-  'tab-local': '本机与权限',
-  'tab-network': '入网与更新',
+  'tab-devices': '远程设备',
+  'tab-settings': '网络与设置',
 };
 
 function switchTab(targetId) {
-  const tabBtns = document.querySelectorAll('.nav-tab');
-  tabBtns.forEach((b) => {
+  document.querySelectorAll('.nav-tab').forEach((b) => {
     const isTarget = b.getAttribute('data-tab') === targetId;
     b.classList.toggle('active', isTarget);
     if (isTarget) {
@@ -233,10 +224,18 @@ function switchTab(targetId) {
   }
 }
 
-function setupTabs() {
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
-  });
+function setScope(scope) {
+  state.scope = scope === 'all' ? 'all' : 'remote';
+  const remoteBtn = $('scope-remote-btn');
+  const allBtn = $('scope-all-btn');
+  if (remoteBtn && allBtn) {
+    const isRemote = state.scope === 'remote';
+    remoteBtn.classList.toggle('active', isRemote);
+    remoteBtn.setAttribute('aria-selected', isRemote ? 'true' : 'false');
+    allBtn.classList.toggle('active', !isRemote);
+    allBtn.setAttribute('aria-selected', !isRemote ? 'true' : 'false');
+  }
+  renderDevices();
 }
 
 function formatBytes(bytes) {
@@ -248,7 +247,7 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-// --- Safe SVG Icon Builders (zero untrusted DOM HTML) ---
+// --- Architectural Miniature Desktop SVG Builders (Zero innerHTML) ---
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function svgEl(tag, attrs = {}) {
@@ -261,9 +260,7 @@ function svgEl(tag, attrs = {}) {
 
 function detectOsKind(osName) {
   const lower = String(osName || '').toLowerCase();
-  if (lower.includes('mac') || lower.includes('darwin') || lower.includes('ios')) {
-    return 'macos';
-  }
+  if (lower.includes('mac') || lower.includes('darwin') || lower.includes('ios')) return 'macos';
   if (
     lower.includes('linux') ||
     lower.includes('ubuntu') ||
@@ -277,77 +274,129 @@ function detectOsKind(osName) {
   return 'windows';
 }
 
-function createDeviceOsIcon(kind) {
+function formatOsLabel(osName) {
+  const lower = String(osName || '').toLowerCase();
+  if (lower.includes('win')) return 'Windows';
+  if (lower.includes('mac') || lower.includes('darwin')) return 'macOS';
+  if (lower.includes('ios')) return 'iOS';
+  if (lower.includes('android')) return 'Android';
+  if (lower.includes('linux')) return 'Linux';
+  return osName || '未知系统';
+}
+
+function createDesktopPreviewSvg(osKind, controllable) {
   const svg = svgEl('svg', {
-    width: 24,
-    height: 24,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 1.9,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
+    class: 'screen-wallpaper-svg',
+    viewBox: '0 0 320 150',
+    preserveAspectRatio: 'xMidYMid slice',
     'aria-hidden': 'true',
   });
 
-  if (kind === 'macos') {
-    svg.append(
-      svgEl('rect', { x: 4, y: 4, width: 16, height: 11, rx: 2 }),
-      svgEl('path', { d: 'M2 18.5h20' }),
-      svgEl('path', { d: 'M9 15v3.5' }),
-      svgEl('path', { d: 'M15 15v3.5' }),
-    );
-  } else if (kind === 'linux') {
-    svg.append(
-      svgEl('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }),
-      svgEl('path', { d: 'm7.5 10 3 2.5-3 2.5' }),
-      svgEl('path', { d: 'M12.5 15h4' }),
-    );
+  // Subtle architectural radial highlight (no loud candy colors)
+  const defs = svgEl('defs');
+  const gradId = `desk-glow-${osKind}-${controllable ? 'on' : 'off'}`;
+  const rad = svgEl('radialGradient', { id: gradId, cx: '72%', cy: '28%', r: '75%' });
+  const stopColor = !controllable
+    ? '#64748b'
+    : osKind === 'macos'
+      ? '#94a3b8'
+      : osKind === 'linux'
+        ? '#38bdf8'
+        : '#3b82f6';
+  rad.append(
+    svgEl('stop', { offset: '0%', 'stop-color': stopColor, 'stop-opacity': controllable ? '0.22' : '0.08' }),
+    svgEl('stop', { offset: '100%', 'stop-color': stopColor, 'stop-opacity': '0' }),
+  );
+  defs.appendChild(rad);
+  svg.appendChild(defs);
+  svg.appendChild(svgEl('rect', { x: 0, y: 0, width: 320, height: 150, fill: `url(#${gradId})` }));
+
+  const winFill = controllable ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.03)';
+  const winStroke = controllable ? 'rgba(255,255,255,0.11)' : 'rgba(255,255,255,0.06)';
+  const lineFill = controllable ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)';
+  const subLineFill = controllable ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.04)';
+
+  if (osKind === 'macos') {
+    // Minimal macOS menu bar
+    svg.appendChild(svgEl('rect', { x: 0, y: 0, width: 320, height: 11, fill: 'rgba(255,255,255,0.04)' }));
+    // Floating frosted workstation window
+    svg.appendChild(svgEl('rect', { x: 52, y: 34, width: 216, height: 86, rx: 7, fill: winFill, stroke: winStroke, 'stroke-width': 1 }));
+    svg.appendChild(svgEl('circle', { cx: 63, cy: 44, r: 2.3, fill: 'rgba(255,255,255,0.28)' }));
+    svg.appendChild(svgEl('circle', { cx: 71, cy: 44, r: 2.3, fill: 'rgba(255,255,255,0.20)' }));
+    svg.appendChild(svgEl('circle', { cx: 79, cy: 44, r: 2.3, fill: 'rgba(255,255,255,0.15)' }));
+    // Left sidebar + content skeleton inside miniature window
+    svg.appendChild(svgEl('rect', { x: 60, y: 55, width: 42, height: 56, rx: 3, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 110, y: 57, width: 88, height: 6, rx: 3, fill: lineFill }));
+    svg.appendChild(svgEl('rect', { x: 110, y: 69, width: 142, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 110, y: 78, width: 118, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 110, y: 92, width: 58, height: 18, rx: 4, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 174, y: 92, width: 58, height: 18, rx: 4, fill: subLineFill }));
+    // Subtle centered Dock pill
+    svg.appendChild(svgEl('rect', { x: 112, y: 132, width: 96, height: 10, rx: 5, fill: 'rgba(255,255,255,0.09)', stroke: 'rgba(255,255,255,0.12)', 'stroke-width': 0.8 }));
+    for (let i = 0; i < 5; i += 1) {
+      svg.appendChild(svgEl('rect', { x: 124 + i * 16, y: 134.5, width: 8, height: 5, rx: 1.5, fill: i === 2 && controllable ? '#3b82f6' : 'rgba(255,255,255,0.24)' }));
+    }
+  } else if (osKind === 'linux') {
+    // Sleek dark terminal workstation preview
+    svg.appendChild(svgEl('rect', { x: 46, y: 34, width: 228, height: 92, rx: 7, fill: winFill, stroke: winStroke, 'stroke-width': 1 }));
+    svg.appendChild(svgEl('line', { x1: 46, y1: 49, x2: 274, y2: 49, stroke: winStroke, 'stroke-width': 1 }));
+    svg.appendChild(svgEl('rect', { x: 58, y: 40, width: 42, height: 3.5, rx: 1.5, fill: lineFill }));
+    // Prompt chevron + command lines
+    svg.appendChild(svgEl('path', { d: 'M60 63 l5 4 -5 4', fill: 'none', stroke: controllable ? '#38bdf8' : '#94a3b8', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    svg.appendChild(svgEl('rect', { x: 72, y: 65, width: 86, height: 4.5, rx: 2, fill: lineFill }));
+    svg.appendChild(svgEl('rect', { x: 60, y: 78, width: 156, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 60, y: 88, width: 122, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 60, y: 98, width: 94, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 60, y: 110, width: 7, height: 9, rx: 1.5, fill: controllable ? '#3b82f6' : 'rgba(255,255,255,0.22)' }));
   } else {
-    svg.append(
-      svgEl('rect', { x: 2.5, y: 3.5, width: 19, height: 13.5, rx: 2.5 }),
-      svgEl('path', { d: 'M8 20.5h8' }),
-      svgEl('path', { d: 'M12 17v3.5' }),
-      svgEl('path', { d: 'M7.5 10.25h9' }),
-      svgEl('path', { d: 'M12 6.75v7' }),
-    );
+    // Refined Windows 11 desktop preview: dual crisp panes + centered taskbar
+    svg.appendChild(svgEl('rect', { x: 36, y: 36, width: 146, height: 86, rx: 6, fill: winFill, stroke: winStroke, 'stroke-width': 1 }));
+    svg.appendChild(svgEl('rect', { x: 46, y: 46, width: 64, height: 5, rx: 2.5, fill: lineFill }));
+    svg.appendChild(svgEl('rect', { x: 46, y: 58, width: 124, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 46, y: 67, width: 100, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 46, y: 80, width: 124, height: 32, rx: 4, fill: subLineFill }));
+
+    svg.appendChild(svgEl('rect', { x: 190, y: 44, width: 94, height: 78, rx: 6, fill: winFill, stroke: winStroke, 'stroke-width': 1 }));
+    svg.appendChild(svgEl('rect', { x: 200, y: 55, width: 48, height: 5, rx: 2.5, fill: lineFill }));
+    svg.appendChild(svgEl('rect', { x: 200, y: 67, width: 72, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 200, y: 76, width: 58, height: 4, rx: 2, fill: subLineFill }));
+    svg.appendChild(svgEl('rect', { x: 200, y: 92, width: 42, height: 14, rx: 3.5, fill: controllable ? 'rgba(59,130,246,0.38)' : subLineFill }));
+
+    // Bottom Windows 11 taskbar strip
+    svg.appendChild(svgEl('rect', { x: 0, y: 134, width: 320, height: 16, fill: 'rgba(255,255,255,0.055)' }));
+    svg.appendChild(svgEl('line', { x1: 0, y1: 134, x2: 320, y2: 134, stroke: 'rgba(255,255,255,0.08)', 'stroke-width': 0.8 }));
+    for (let i = 0; i < 4; i += 1) {
+      svg.appendChild(svgEl('rect', { x: 134 + i * 14, y: 138.5, width: 8, height: 7, rx: 1.6, fill: i === 0 && controllable ? '#3b82f6' : 'rgba(255,255,255,0.22)' }));
+    }
   }
+
   return svg;
 }
 
-function createRemoteActionIcon(size = 15) {
+function createPlayIcon(size = 13) {
   const svg = svgEl('svg', {
     width: size,
     height: size,
     viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 2.1,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
+    fill: 'currentColor',
     'aria-hidden': 'true',
   });
-  svg.append(
-    svgEl('rect', { x: 2, y: 3, width: 20, height: 14, rx: 2.5 }),
-    svgEl('path', { d: 'M8 21h8' }),
-    svgEl('path', { d: 'M12 17v4' }),
-    svgEl('polygon', { points: '10 7.5 15.5 10 10 12.5 10 7.5', fill: 'currentColor', stroke: 'none' }),
-  );
+  svg.appendChild(svgEl('polygon', { points: '6 4 20 12 6 20 6 4' }));
   return svg;
 }
 
 function createMoreIcon() {
   const svg = svgEl('svg', {
-    width: 15,
-    height: 15,
+    width: 14,
+    height: 14,
     viewBox: '0 0 24 24',
     fill: 'currentColor',
     'aria-hidden': 'true',
   });
   svg.append(
-    svgEl('circle', { cx: 5, cy: 12, r: 2 }),
-    svgEl('circle', { cx: 12, cy: 12, r: 2 }),
-    svgEl('circle', { cx: 19, cy: 12, r: 2 }),
+    svgEl('circle', { cx: 5, cy: 12, r: 1.9 }),
+    svgEl('circle', { cx: 12, cy: 12, r: 1.9 }),
+    svgEl('circle', { cx: 19, cy: 12, r: 1.9 }),
   );
   return svg;
 }
@@ -364,8 +413,8 @@ function isDeviceCurrentExit(device, currentExitNode) {
 }
 
 async function connectToDevice(device) {
-  if (!device || !device.probe || !device.probe.reachable || !device.probe.url) {
-    showToast(device && device.online ? '该设备未开启被控或受 ACL 限制' : '设备当前离线');
+  if (!isDeviceControllable(device)) {
+    showToast(device && device.online ? '该设备未开启 TailRemote 被控或受 ACL 限制' : '设备当前离线');
     return;
   }
   try {
@@ -404,23 +453,23 @@ async function toggleExitNodeForDevice(device, isCurrentExit, btnEl) {
 function openDeviceDetail(device, currentExitNode) {
   state.detailDevice = device;
   const dialog = $('device-detail-dialog');
-  const reachable = Boolean(device.probe && device.probe.reachable && device.probe.url);
+  const reachable = isDeviceControllable(device);
   const isSelf = Boolean(state.status && state.status.selfNode && state.status.selfNode.id === device.id);
   const isCurrentExit = isDeviceCurrentExit(device, currentExitNode);
 
   $('detail-title').textContent = device.hostName || device.dnsName || '未知节点';
-  $('detail-os-badge').textContent = device.os || '未知';
+  $('detail-os-badge').textContent = formatOsLabel(device.os);
 
   const statusBadge = $('detail-status-badge');
   statusBadge.textContent = device.online ? '在线' : '离线';
-  statusBadge.className = `tag ${device.online ? 'tag-online' : 'tag-offline'}`;
+  statusBadge.className = `status-tag${device.online ? ' online' : ''}`;
 
   const connBadge = $('detail-conn-badge');
   if (device.online) {
     connBadge.classList.remove('hidden');
-    connBadge.className = `tag ${device.isDirect ? 'tag-direct' : 'tag-relay'}`;
+    connBadge.className = `status-tag ${device.isDirect ? 'direct' : 'relay'}`;
     connBadge.textContent = device.isDirect
-      ? '直连 · 免流量'
+      ? 'P2P 直连 · 免流量'
       : (device.relay ? `DERP (${device.relay}) · 计中转` : '中继 · 计中转');
   } else {
     connBadge.classList.add('hidden');
@@ -432,27 +481,27 @@ function openDeviceDetail(device, currentExitNode) {
 
   const remoteEl = $('detail-remote');
   remoteEl.textContent = reachable
-    ? '已就绪 (可控制)'
-    : (device.online ? '未开启被控或 ACL 限制' : '设备离线');
-  remoteEl.style.color = reachable ? 'var(--success)' : 'var(--text-muted)';
+    ? 'TailRemote 已就绪 (可远控)'
+    : (device.online ? '仅组网节点（未开启 TailRemote）' : '设备离线');
+  remoteEl.style.color = reachable ? 'var(--success-text)' : 'var(--text-muted)';
 
   const tagsEl = $('detail-tags');
   const tagNodes = [];
   if (isCurrentExit) {
     const ex = document.createElement('span');
-    ex.className = 'tag tag-exit';
+    ex.className = 'acl-chip';
     ex.textContent = '当前出口';
     tagNodes.push(ex);
   } else if (device.exitNodeOption) {
     const exOpt = document.createElement('span');
-    exOpt.className = 'tag tag-acl';
+    exOpt.className = 'acl-chip';
     exOpt.textContent = '支持出口';
     tagNodes.push(exOpt);
   }
   if (Array.isArray(device.tags)) {
     for (const t of device.tags) {
       const pill = document.createElement('span');
-      pill.className = 'tag tag-acl';
+      pill.className = 'acl-chip';
       pill.textContent = t;
       tagNodes.push(pill);
     }
@@ -461,29 +510,26 @@ function openDeviceDetail(device, currentExitNode) {
     tagsEl.replaceChildren(...tagNodes);
   } else {
     const none = document.createElement('span');
-    none.className = 'muted small';
+    none.className = 'muted';
     none.textContent = '无标签';
     tagsEl.replaceChildren(none);
   }
 
-  const connectBtn = $('detail-connect-btn');
-  connectBtn.classList.toggle('hidden', !reachable);
+  $('detail-connect-btn').classList.toggle('hidden', !reachable);
 
   const exitBtn = $('detail-exit-btn');
   const showExit = Boolean(device.exitNodeOption && device.online && !isSelf);
   exitBtn.classList.toggle('hidden', !showExit);
   if (showExit) {
-    exitBtn.textContent = isCurrentExit ? '取消使用此出口节点' : '设为此设备作为出口';
+    exitBtn.textContent = isCurrentExit ? '取消使用此出口节点' : '设为出口节点';
   }
 
-  if (!dialog.open) {
-    dialog.showModal();
-  }
+  if (!dialog.open) dialog.showModal();
 }
 
-// --- Compact UU Remote Preview Device Card ---
+// --- Flagship Remote Desktop Card ---
 function createDeviceCard(device, currentExitNode) {
-  const reachable = Boolean(device.probe && device.probe.reachable && device.probe.url);
+  const reachable = isDeviceControllable(device);
   const isCurrentExit = isDeviceCurrentExit(device, currentExitNode);
   const osKind = detectOsKind(device.os);
   const displayName = device.hostName || device.dnsName || '未知节点';
@@ -498,132 +544,132 @@ function createDeviceCard(device, currentExitNode) {
     });
   }
 
-  // Top Monitor Wallpaper Preview Banner
-  const banner = document.createElement('div');
-  banner.className = `device-screen-banner${osKind === 'macos' ? ' os-macos' : osKind === 'linux' ? ' os-linux' : ''}`;
+  // Dark Cinema-Bezel Monitor Preview Stage
+  const stageWrap = document.createElement('div');
+  stageWrap.className = 'screen-stage-wrap';
 
-  const topBadges = document.createElement('div');
-  topBadges.className = 'screen-top-badges';
+  const stage = document.createElement('div');
+  stage.className = `screen-stage os-${osKind}`;
+  stage.appendChild(createDesktopPreviewSvg(osKind, reachable));
 
-  const onlineTag = document.createElement('span');
-  onlineTag.className = `tag ${device.online ? 'tag-online' : 'tag-offline'}`;
-  onlineTag.textContent = device.online ? '在线' : '离线';
-  topBadges.appendChild(onlineTag);
+  const topRow = document.createElement('div');
+  topRow.className = 'screen-top-row';
 
-  const rightBadges = document.createElement('div');
-  rightBadges.className = 'screen-badges-right';
+  const statusPill = document.createElement('span');
+  statusPill.className = 'glass-pill';
+  const dot = document.createElement('span');
+  dot.className = `glass-pill-dot ${device.online ? 'online' : 'offline'}`;
+  const statusText = document.createElement('span');
+  statusText.textContent = device.online ? (reachable ? '可远控' : '在线') : '离线';
+  statusPill.append(dot, statusText);
+  topRow.appendChild(statusPill);
+
+  const rightPills = document.createElement('div');
+  rightPills.className = 'screen-pills-right';
 
   if (isCurrentExit) {
-    const exitTag = document.createElement('span');
-    exitTag.className = 'tag tag-exit';
-    exitTag.textContent = '当前出口';
-    rightBadges.appendChild(exitTag);
+    const exitPill = document.createElement('span');
+    exitPill.className = 'glass-pill route-exit';
+    exitPill.textContent = '当前出口';
+    rightPills.appendChild(exitPill);
   }
 
   if (device.online) {
-    const connTag = document.createElement('span');
-    connTag.className = `tag ${device.isDirect ? 'tag-direct' : 'tag-relay'}`;
-    connTag.textContent = device.isDirect
-      ? '直连'
-      : (device.relay ? `DERP · ${device.relay}` : '中继');
-    connTag.title = device.isDirect ? 'P2P 直连免流量' : '经 DERP 中转，计入 200 MB 额度';
-    rightBadges.appendChild(connTag);
+    const connPill = document.createElement('span');
+    connPill.className = `glass-pill ${device.isDirect ? 'route-direct' : 'route-relay'}`;
+    connPill.textContent = device.isDirect
+      ? 'P2P 直连'
+      : (device.relay ? `DERP · ${device.relay}` : 'DERP 中转');
+    connPill.title = device.isDirect ? 'P2P 直连免流量' : '经 DERP 中转，计入 200 MB 额度';
+    rightPills.appendChild(connPill);
   }
-  topBadges.appendChild(rightBadges);
+  topRow.appendChild(rightPills);
 
-  const centerIcon = document.createElement('div');
-  centerIcon.className = 'screen-center-icon';
-  centerIcon.appendChild(createDeviceOsIcon(osKind));
-
-  // Hover / Focus-Within Connect Overlay
-  const overlay = document.createElement('div');
-  overlay.className = 'screen-hover-overlay';
+  // Hover / Focus Curtain
+  const curtain = document.createElement('div');
+  curtain.className = 'screen-hover-curtain';
 
   if (reachable) {
     const connectBtn = document.createElement('button');
     connectBtn.type = 'button';
-    connectBtn.className = 'btn-overlay-connect';
-    const textSpan = document.createElement('span');
-    textSpan.textContent = '发起远程控制';
-    connectBtn.append(createRemoteActionIcon(14), textSpan);
+    connectBtn.className = 'btn-curtain-connect';
+    const label = document.createElement('span');
+    label.textContent = '连接桌面';
+    connectBtn.append(createPlayIcon(11), label);
     connectBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       connectToDevice(device);
     });
 
-    const subhint = document.createElement('span');
-    subhint.className = 'overlay-subhint';
-    subhint.textContent = '双击卡片也可直连';
-    overlay.append(connectBtn, subhint);
+    const hint = document.createElement('span');
+    hint.className = 'curtain-hint';
+    hint.textContent = '双击卡片快速直连';
+    curtain.append(connectBtn, hint);
   } else {
-    const statusPill = document.createElement('span');
-    statusPill.className = 'overlay-status-pill';
-    statusPill.textContent = device.online ? '未开启被控或 ACL 限制' : '设备当前离线';
-    overlay.appendChild(statusPill);
+    const pill = document.createElement('span');
+    pill.className = 'curtain-readonly-pill';
+    pill.textContent = device.online ? '未开启 TailRemote 被控' : '设备离线';
+    curtain.appendChild(pill);
   }
 
-  banner.append(topBadges, centerIcon, overlay);
-  card.appendChild(banner);
+  stage.append(topRow, curtain);
+  stageWrap.appendChild(stage);
+  card.appendChild(stageWrap);
 
-  // Compact Footer Strip
+  // Crisp Card Footer
   const footer = document.createElement('div');
   footer.className = 'device-card-footer';
 
-  const footerMain = document.createElement('div');
-  footerMain.className = 'device-footer-main';
+  const metaCol = document.createElement('div');
+  metaCol.className = 'device-meta-col';
 
-  const nameLine = document.createElement('div');
-  nameLine.className = 'device-name-line';
+  const titleRow = document.createElement('div');
+  titleRow.className = 'device-title-row';
   const nameEl = document.createElement('div');
   nameEl.className = 'device-name';
   nameEl.title = displayName;
   nameEl.textContent = displayName;
-  nameLine.appendChild(nameEl);
+  titleRow.appendChild(nameEl);
 
   const submeta = document.createElement('div');
   submeta.className = 'device-submeta';
   const metaParts = [];
   if (device.ipv4) metaParts.push(device.ipv4);
-  if (device.os) metaParts.push(device.os);
-  if (Array.isArray(device.tags) && device.tags.length > 0) {
-    metaParts.push(device.tags[0]);
-  }
-  const metaText = metaParts.join(' · ') || device.dnsName || '未知信息';
-  submeta.textContent = metaText;
+  metaParts.push(formatOsLabel(device.os));
+  submeta.textContent = metaParts.join(' · ');
   submeta.title = [device.ipv4, device.dnsName, ...(device.tags || [])].filter(Boolean).join(' | ');
 
-  footerMain.append(nameLine, submeta);
+  metaCol.append(titleRow, submeta);
 
-  const footerActions = document.createElement('div');
-  footerActions.className = 'device-footer-actions';
+  const actions = document.createElement('div');
+  actions.className = 'device-actions';
 
   if (reachable) {
-    const quickBtn = document.createElement('button');
-    quickBtn.type = 'button';
-    quickBtn.className = 'card-icon-btn primary';
-    quickBtn.title = `远控 ${displayName}`;
-    quickBtn.setAttribute('aria-label', `发起远程控制 ${displayName}`);
-    quickBtn.appendChild(createRemoteActionIcon(14));
-    quickBtn.addEventListener('click', (e) => {
+    const connectBtn = document.createElement('button');
+    connectBtn.type = 'button';
+    connectBtn.className = 'card-connect-btn';
+    connectBtn.title = `远控 ${displayName}`;
+    connectBtn.textContent = '连接';
+    connectBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       connectToDevice(device);
     });
-    footerActions.appendChild(quickBtn);
+    actions.appendChild(connectBtn);
   }
 
   const moreBtn = document.createElement('button');
   moreBtn.type = 'button';
-  moreBtn.className = 'card-icon-btn';
-  moreBtn.title = '查看详情与出口节点设置';
+  moreBtn.className = 'card-more-btn';
+  moreBtn.title = '设备详情与出口设置';
   moreBtn.setAttribute('aria-label', `${displayName} 详情与更多操作`);
   moreBtn.appendChild(createMoreIcon());
   moreBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     openDeviceDetail(device, currentExitNode);
   });
-  footerActions.appendChild(moreBtn);
+  actions.appendChild(moreBtn);
 
-  footer.append(footerMain, footerActions);
+  footer.append(metaCol, actions);
   card.appendChild(footer);
   return card;
 }
@@ -631,13 +677,23 @@ function createDeviceCard(device, currentExitNode) {
 function renderDevices() {
   const container = $('devices-container');
   const query = ($('device-search').value || '').trim().toLowerCase();
-  const onlineOnly = $('filter-online-only').checked;
-  const controllableOnly = $('filter-controllable-only').checked;
   const currentExitNode = (state.config && state.config.exitNode) || '';
 
-  const filtered = state.devices.filter((d) => {
-    if (onlineOnly && !d.online) return false;
-    if (controllableOnly && !(d.probe && d.probe.reachable)) return false;
+  const controllableDevices = state.devices.filter(isDeviceControllable);
+  const allCount = state.devices.length;
+  const remoteCount = controllableDevices.length;
+
+  $('scope-remote-count').textContent = String(remoteCount);
+  $('scope-all-count').textContent = String(allCount);
+
+  const navBadge = $('remote-count-badge');
+  if (navBadge) {
+    navBadge.textContent = String(remoteCount);
+    navBadge.classList.toggle('is-zero', remoteCount === 0);
+  }
+
+  const baseList = state.scope === 'remote' ? controllableDevices : state.devices;
+  const filtered = baseList.filter((d) => {
     if (!query) return true;
     const tagStr = Array.isArray(d.tags) ? d.tags.join(' ').toLowerCase() : '';
     return (
@@ -652,55 +708,92 @@ function renderDevices() {
   if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
+
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'empty-state-icon';
+    const icon = svgEl('svg', {
+      width: 22,
+      height: 22,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 1.8,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    icon.append(
+      svgEl('rect', { x: 2.5, y: 3.5, width: 19, height: 13.5, rx: 2.5 }),
+      svgEl('path', { d: 'M8 20.5h8' }),
+      svgEl('path', { d: 'M12 17v3.5' }),
+    );
+    iconWrap.appendChild(icon);
+
     const heading = document.createElement('h3');
     const desc = document.createElement('p');
-    desc.className = 'muted';
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'empty-state-actions';
+
     if (!state.devices.length) {
-      heading.textContent = '暂无其他设备';
-      desc.textContent = '在另一台电脑运行同一份 SyRemote 便携包并入网，谁控制谁通过本机开关和 Headscale ACL 控制。';
+      heading.textContent = '暂无同网络设备';
+      desc.textContent = '在目标电脑运行 SyRemote 或 TailRemote 并加入同一 Headscale 网络后，设备将自动出现在这里。';
+      const goNetBtn = document.createElement('button');
+      goNetBtn.type = 'button';
+      goNetBtn.className = 'btn btn-primary btn-sm';
+      goNetBtn.textContent = '前往入网设置';
+      goNetBtn.addEventListener('click', () => switchTab('tab-settings'));
+      actionsWrap.appendChild(goNetBtn);
+    } else if (state.scope === 'remote' && !query) {
+      heading.textContent = '暂无已开启 TailRemote 的在线设备';
+      desc.textContent = `当前组网内有 ${allCount} 个 Tailscale 节点，但尚未探测到运行中的 TailRemote 被控端。`;
+      const showAllBtn = document.createElement('button');
+      showAllBtn.type = 'button';
+      showAllBtn.className = 'btn btn-secondary btn-sm';
+      showAllBtn.textContent = `查看全部组网节点 (${allCount})`;
+      showAllBtn.addEventListener('click', () => setScope('all'));
+      actionsWrap.appendChild(showAllBtn);
     } else {
       heading.textContent = '没有匹配的设备';
-      desc.textContent = '请调整搜索关键词或筛选条件。';
+      desc.textContent = '请尝试更换搜索关键词，或切换至「全部组网」查看。';
     }
-    empty.append(heading, desc);
+
+    empty.append(iconWrap, heading, desc);
+    if (actionsWrap.childElementCount > 0) empty.appendChild(actionsWrap);
     container.replaceChildren(empty);
     return;
   }
 
-  // Sort controllable online devices first for instant access
-  const onlineDevices = filtered
+  // Sort reachable TailRemote hosts first, then online peers, then offline
+  const primaryList = filtered
     .filter((d) => d.online)
-    .sort((a, b) => Number(Boolean(b.probe && b.probe.reachable)) - Number(Boolean(a.probe && a.probe.reachable)));
-  const offlineDevices = filtered.filter((d) => !d.online);
+    .sort((a, b) => Number(isDeviceControllable(b)) - Number(isDeviceControllable(a)));
+  const offlineList = filtered.filter((d) => !d.online);
 
   const nodes = [];
 
-  if (onlineDevices.length > 0) {
-    const onlineGrid = document.createElement('div');
-    onlineGrid.className = 'devices-grid';
-    onlineGrid.append(...onlineDevices.map((d) => createDeviceCard(d, currentExitNode)));
-    nodes.push(onlineGrid);
+  if (primaryList.length > 0) {
+    const grid = document.createElement('div');
+    grid.className = 'devices-grid';
+    grid.append(...primaryList.map((d) => createDeviceCard(d, currentExitNode)));
+    nodes.push(grid);
   }
 
-  if (offlineDevices.length > 0) {
+  if (offlineList.length > 0) {
     const details = document.createElement('details');
-    details.className = 'offline-group';
-    // Auto-open if user is searching or if there are no online devices; otherwise preserve toggle state
-    details.open = Boolean(state.offlineGroupOpen || query || onlineDevices.length === 0);
+    details.className = 'secondary-group';
+    details.open = Boolean(state.offlineGroupOpen || query || primaryList.length === 0);
     details.addEventListener('toggle', () => {
-      if (!query && onlineDevices.length > 0) {
-        state.offlineGroupOpen = details.open;
-      }
+      if (!query && primaryList.length > 0) state.offlineGroupOpen = details.open;
     });
 
     const summary = document.createElement('summary');
-    summary.textContent = `离线设备 (${offlineDevices.length})`;
+    summary.textContent = `离线节点 (${offlineList.length})`;
 
     const wrap = document.createElement('div');
-    wrap.className = 'offline-grid-wrap';
+    wrap.className = 'secondary-grid-wrap';
     const offlineGrid = document.createElement('div');
     offlineGrid.className = 'devices-grid';
-    offlineGrid.append(...offlineDevices.map((d) => createDeviceCard(d, currentExitNode)));
+    offlineGrid.append(...offlineList.map((d) => createDeviceCard(d, currentExitNode)));
     wrap.appendChild(offlineGrid);
 
     details.append(summary, wrap);
@@ -710,22 +803,37 @@ function renderDevices() {
   container.replaceChildren(...nodes);
 }
 
-function renderHostQuickSwitch(hostEnabled, hostHealthy) {
-  const btn = $('header-host-btn');
-  const label = $('header-host-label');
-  if (!btn || !label) return;
-  btn.classList.toggle('off', !hostEnabled);
-  btn.setAttribute('aria-pressed', hostEnabled ? 'true' : 'false');
-  if (!hostEnabled) {
-    label.textContent = '仅主控';
-    btn.title = '当前仅主控模式（拒绝一切远控接入），点击开启允许被控';
-  } else if (hostHealthy) {
-    label.textContent = '已允许';
-    btn.title = '允许被控 · 运行中，点击切换为仅主控模式';
-  } else {
-    label.textContent = '被控中';
-    btn.title = '已开启允许被控（服务启动中），点击切换为仅主控模式';
+function renderExitNodeSelect(devices, currentExitNode) {
+  const select = $('exit-node-select');
+  const clearBtn = $('btn-clear-exit');
+  if (!select) return;
+
+  const selfId = state.status && state.status.selfNode ? state.status.selfNode.id : '';
+  const options = [new Option('不使用出口节点（本地直连上网）', '')];
+  const exitCandidates = (devices || []).filter((d) => d.exitNodeOption && d.id !== selfId);
+
+  let matchedCurrent = false;
+  for (const d of exitCandidates) {
+    const val = d.dnsName || d.ipv4 || '';
+    if (!val) continue;
+    const statusSuffix = d.online ? '' : '（离线）';
+    const label = `${d.hostName || val} · ${d.ipv4 || ''}${statusSuffix}`;
+    const opt = new Option(label, val);
+    if (isDeviceCurrentExit(d, currentExitNode)) {
+      opt.selected = true;
+      matchedCurrent = true;
+    }
+    options.push(opt);
   }
+
+  if (currentExitNode && !matchedCurrent) {
+    const fallbackOpt = new Option(`当前出口：${currentExitNode}`, currentExitNode, true, true);
+    options.push(fallbackOpt);
+  }
+
+  select.replaceChildren(...options);
+  if (!currentExitNode) select.value = '';
+  if (clearBtn) clearBtn.classList.toggle('hidden', !currentExitNode);
 }
 
 function renderQuota(quota) {
@@ -739,23 +847,21 @@ function renderQuota(quota) {
 
   const pill = $('header-quota-pill');
   if (pill) {
-    pill.textContent = quota.expired
-      ? `中转耗尽 (${limitStr})`
-      : `中转 ${usedStr} / ${limitStr}`;
-    pill.className = `quota-pill${severity}`;
+    pill.textContent = quota.expired ? `中转耗尽 (${limitStr})` : `中转 ${usedStr} / ${limitStr}`;
+    pill.className = `strip-quota-text mono${severity}`;
   }
 
   const sideFill = $('sidebar-quota-fill');
   if (sideFill) {
     sideFill.style.width = `${pct}%`;
-    sideFill.className = `hero-quota-fill${severity}`;
+    sideFill.className = `strip-quota-fill${severity}`;
   }
 
   const alertEl = $('quota-expired-alert');
   if (alertEl) {
     alertEl.classList.toggle('hidden', !quota.expired);
     if (quota.expired) {
-      $('quota-expired-msg').textContent = `中转流量已达 ${limitStr} 上限，本机已自动注销退出网络。请重新申请一次性 Key 入网（直连不计入额度）。`;
+      $('quota-expired-msg').textContent = `中转流量已达 ${limitStr} 上限，本机已自动注销退出网络。请重新申请一次性 Key 入网（直连免计）。`;
     }
   }
 
@@ -767,49 +873,44 @@ function renderQuota(quota) {
 
   const fill = $('quota-bar-fill');
   fill.style.width = `${pct}%`;
-  fill.className = `quota-bar-fill${severity}`;
+  fill.className = `quota-fill${severity}`;
 
   const badge = $('quota-status-badge');
   if (quota.expired) {
-    badge.textContent = '已失效 (需重新入网)';
-    badge.className = 'badge tag-relay';
+    badge.textContent = '已失效';
+    badge.className = 'pill-badge badge-danger';
   } else if (pct >= 75) {
     badge.textContent = '余量偏低';
-    badge.className = 'badge tag-relay';
+    badge.className = 'pill-badge badge-warn';
   } else {
     badge.textContent = '正常';
-    badge.className = 'badge tag-online';
+    badge.className = 'pill-badge badge-success';
   }
 }
 
-function syncLocalHeroCard({ online, hostname, ipv4, dnsName, hostEnabled, hostHealthy }) {
-  const heroName = $('hero-hostname');
-  const heroIp = $('hero-ipv4');
-  const heroDns = $('hero-dns');
-  const heroPill = $('hero-host-pill');
+function syncLocalStrip({ online, hostname, ipv4, dnsName, hostEnabled, hostHealthy }) {
+  $('hero-hostname').textContent = online ? (hostname || '本机设备') : '未入网';
+  $('hero-ipv4').textContent = online ? (ipv4 || '-') : '-';
 
-  if (heroName) heroName.textContent = online ? (hostname || '本机设备') : '未入网';
-  if (heroIp) heroIp.textContent = online ? (ipv4 || '-') : '-';
-  if (heroDns) {
-    const dnsText = online ? (dnsName || '已入网') : '请先在「入网」加入网络';
-    heroDns.textContent = dnsText;
-    heroDns.title = dnsText;
-  }
+  const dnsEl = $('hero-dns');
+  const dnsText = online ? (dnsName || '已入网') : '请先在「设置」加入网络';
+  dnsEl.textContent = dnsText;
+  dnsEl.title = dnsText;
 
-  if (heroPill) {
-    if (!online) {
-      heroPill.textContent = '未连接';
-      heroPill.className = 'status-pill pill-gray';
-    } else if (hostEnabled && hostHealthy) {
-      heroPill.textContent = '可被远控 · 运行中';
-      heroPill.className = 'status-pill pill-green';
-    } else if (hostEnabled && !hostHealthy) {
-      heroPill.textContent = '被控服务启动中';
-      heroPill.className = 'status-pill pill-yellow';
-    } else {
-      heroPill.textContent = '仅主控模式';
-      heroPill.className = 'status-pill pill-gray';
-    }
+  const dot = $('hero-host-dot');
+  const label = $('hero-host-label');
+  if (!online) {
+    dot.className = 'host-state-dot';
+    label.textContent = '允许被控';
+  } else if (hostEnabled && hostHealthy) {
+    dot.className = 'host-state-dot on';
+    label.textContent = '被控就绪';
+  } else if (hostEnabled && !hostHealthy) {
+    dot.className = 'host-state-dot starting';
+    label.textContent = '被控启动中';
+  } else {
+    dot.className = 'host-state-dot';
+    label.textContent = '仅主控';
   }
 }
 
@@ -820,8 +921,9 @@ async function loadMeta() {
     $('header-version-chip').textContent = `v${meta.version}`;
     $('app-version-val').textContent = `v${meta.version}`;
     $('app-data-dir').textContent = meta.dataDir || '-';
+    $('app-data-dir').title = meta.dataDir || '';
     if (meta.platform === 'macos') {
-      $('app-mode-badge').textContent = 'macOS Apple Silicon 版';
+      $('app-mode-badge').textContent = 'macOS Apple Silicon';
     } else {
       $('app-mode-badge').textContent = meta.isPortable ? '便携单文件版' : '标准安装版';
     }
@@ -843,26 +945,25 @@ async function refresh(isManual = false) {
     state.config = cfg;
 
     if (devRes.quota) renderQuota(devRes.quota);
-    renderHostQuickSwitch(Boolean(cfg.hostEnabled), Boolean(devRes.hostHealthy));
     $('toggle-host').checked = Boolean(cfg.hostEnabled);
 
     if (!devRes.ok) {
       $('header-dot').className = 'status-dot dot-yellow';
       $('header-status-text').textContent = devRes.quota && devRes.quota.expired
-        ? '中转额度已耗尽 · 已注销'
-        : '未加入网络或服务未连接';
+        ? '中转额度已耗尽'
+        : '未加入网络';
 
       if (devRes.daemonHint) {
         $('service-alert').classList.remove('hidden');
         $('service-alert-msg').textContent = devRes.daemonHint;
       } else if (devRes.serviceStatus === 'STOPPED' || devRes.serviceStatus === 'NOT_INSTALLED') {
         $('service-alert').classList.remove('hidden');
-        $('service-alert-msg').textContent = '内置网络守护进程尚未启动，可在「入网」中加入网络或点击右侧启动';
+        $('service-alert-msg').textContent = '内置网络守护进程尚未启动，可在「设置」加入网络或点击启动。';
       } else {
         $('service-alert').classList.add('hidden');
       }
 
-      syncLocalHeroCard({
+      syncLocalStrip({
         online: false,
         hostname: '',
         ipv4: '',
@@ -871,8 +972,10 @@ async function refresh(isManual = false) {
         hostHealthy: false,
       });
       $('my-remote-url').value = '';
+      $('my-backend-badge').textContent = '未连接';
+      $('my-backend-badge').className = 'pill-badge';
       state.devices = [];
-      $('online-count').textContent = '0';
+      renderExitNodeSelect([], cfg.exitNode || '');
       renderDevices();
       return;
     }
@@ -883,6 +986,7 @@ async function refresh(isManual = false) {
     } else {
       $('service-alert').classList.add('hidden');
     }
+
     state.status = devRes.status;
     state.devices = devRes.devices || [];
 
@@ -891,46 +995,45 @@ async function refresh(isManual = false) {
 
     if (backendState === 'Running') {
       $('header-dot').className = 'status-dot dot-green';
-      $('header-status-text').textContent = self ? `${self.hostName} · 已入网` : '已连接网络';
+      $('header-status-text').textContent = self ? `已入网 · ${self.hostName}` : '已连接网络';
     } else {
       $('header-dot').className = 'status-dot dot-yellow';
-      $('header-status-text').textContent = `网络状态: ${backendState}`;
+      $('header-status-text').textContent = `状态：${backendState}`;
     }
-
-    state.onlineCount = state.devices.filter((d) => d.online).length;
-    $('online-count').textContent = String(state.onlineCount);
 
     const selfIp = self ? (self.ipv4 || (self.ips && self.ips[0]) || '-') : '-';
     if (self) {
       $('my-hostname').textContent = self.hostName || '-';
       $('my-ipv4').textContent = selfIp;
       $('my-dns').textContent = self.dnsName || '-';
+      $('my-dns').title = self.dnsName || '';
       $('my-login-server').textContent = cfg.loginServer || 'Tailscale 官方控制面';
+      $('my-login-server').title = cfg.loginServer || '';
       $('my-remote-url').value = cfg.hostEnabled && devRes.selfUrls && devRes.selfUrls[0]
         ? devRes.selfUrls[0]
         : '';
-      $('my-backend-badge').textContent = backendState;
-      $('my-backend-badge').className = `badge ${backendState === 'Running' ? 'tag-online' : ''}`;
+      $('my-backend-badge').textContent = backendState === 'Running' ? '已连接' : backendState;
+      $('my-backend-badge').className = `pill-badge ${backendState === 'Running' ? 'badge-success' : ''}`;
 
       const tagsWrap = $('my-acl-tags');
       if (Array.isArray(self.tags) && self.tags.length > 0) {
         tagsWrap.replaceChildren(
           ...self.tags.map((t) => {
             const el = document.createElement('span');
-            el.className = 'tag tag-acl';
+            el.className = 'acl-chip';
             el.textContent = t;
             return el;
           }),
         );
       } else {
         const emptyTag = document.createElement('span');
-        emptyTag.className = 'muted small';
-        emptyTag.textContent = '无标签 (用户归属)';
+        emptyTag.className = 'muted';
+        emptyTag.textContent = '无标签';
         tagsWrap.replaceChildren(emptyTag);
       }
     }
 
-    syncLocalHeroCard({
+    syncLocalStrip({
       online: backendState === 'Running',
       hostname: self ? self.hostName : '',
       ipv4: selfIp,
@@ -939,31 +1042,8 @@ async function refresh(isManual = false) {
       hostHealthy: Boolean(devRes.hostHealthy),
     });
 
-    const hostPill = $('my-host-pill');
-    if (cfg.hostEnabled && devRes.hostHealthy) {
-      hostPill.textContent = '运行中 (127.0.0.1:17581)';
-      hostPill.className = 'status-pill pill-green';
-    } else if (cfg.hostEnabled && !devRes.hostHealthy) {
-      hostPill.textContent = '启动中 / 端口探测中';
-      hostPill.className = 'status-pill pill-yellow';
-    } else {
-      hostPill.textContent = '已停用 (仅主控模式)';
-      hostPill.className = 'status-pill pill-gray';
-    }
-
     $('toggle-advertise-exit').checked = Boolean(cfg.advertiseExitNode);
-
-    const exitNodeLabel = $('active-exit-node-label');
-    const clearExitBtn = $('btn-clear-exit');
-    if (cfg.exitNode) {
-      exitNodeLabel.textContent = `已启用 (${cfg.exitNode})`;
-      exitNodeLabel.className = 'code-val';
-      clearExitBtn.classList.remove('hidden');
-    } else {
-      exitNodeLabel.textContent = '未启用（直接通过本地网络上网）';
-      exitNodeLabel.className = 'muted';
-      clearExitBtn.classList.add('hidden');
-    }
+    renderExitNodeSelect(state.devices, cfg.exitNode || '');
 
     if (cfg.loginServer && !$('input-login-server').value) {
       $('input-login-server').value = cfg.loginServer;
@@ -988,7 +1068,7 @@ async function handleToggleHost(enabled) {
   try {
     await invoke('toggle_host', { enabled });
     await refresh();
-    showToast(enabled ? '本机已允许被远程控制' : '已切换为仅主控模式（拒绝一切远控接入）');
+    showToast(enabled ? '本机已允许被远程控制' : '已切换为仅主控模式');
   } catch (err) {
     showToast(`切换远程服务失败: ${err}`);
     await refresh();
@@ -1008,6 +1088,7 @@ async function runUpdateCheck(silent = false) {
   const btn = $('btn-check-update');
   const installBtn = $('btn-install-update');
   const statusEl = $('update-status-text');
+  const navDot = $('update-nav-dot');
   btn.disabled = true;
   if (!silent) statusEl.textContent = '正在检查 GitHub Releases...';
 
@@ -1019,11 +1100,13 @@ async function runUpdateCheck(silent = false) {
       installBtn.classList.remove('hidden');
       $('update-banner').classList.remove('hidden');
       $('update-banner-msg').textContent = `发现 SyRemote 新版本 v${res.latestVersion}（当前 v${res.currentVersion}）`;
+      if (navDot) navDot.classList.remove('hidden');
       if (!silent) showToast(`发现新版本 v${res.latestVersion}`);
     } else {
       statusEl.textContent = `已是最新版本 (v${res.currentVersion})`;
       installBtn.classList.add('hidden');
       $('update-banner').classList.add('hidden');
+      if (navDot) navDot.classList.add('hidden');
       if (!silent) showToast(`当前已是最新版本 v${res.currentVersion}`);
     }
   } catch (err) {
@@ -1038,7 +1121,7 @@ async function copyLocalIp() {
   const ip = $('my-ipv4').textContent;
   if (ip && ip !== '-') {
     await copyText(ip);
-    showToast('已复制 IPv4 地址');
+    showToast('已复制本机 IPv4');
   } else {
     showToast('当前尚未分配虚拟 IP');
   }
@@ -1048,18 +1131,33 @@ async function copyLocalRemoteUrl() {
   const url = $('my-remote-url').value;
   if (url) {
     await copyText(url);
-    showToast('已复制本机远程桌面控制链接');
+    showToast('已复制本机远程控制链接');
   } else {
-    showToast('请先入网并开启远程被控');
+    showToast('请先入网并开启允许被控');
   }
+}
+
+function setupDialogLightDismissFallback() {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e, dialog);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e, dialog)) dialog.close();
+    });
+  });
 }
 
 function setupDetailDialogEvents() {
   const dialog = $('device-detail-dialog');
   $('detail-close-btn').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', (e) => {
-    if (e.target === dialog) dialog.close();
-  });
+  setupDialogLightDismissFallback();
 
   $('detail-copy-ip').addEventListener('click', async () => {
     const ip = $('detail-ip').textContent;
@@ -1097,6 +1195,13 @@ function setupEvents() {
   setupWindowControls();
   setupDetailDialogEvents();
 
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+
+  $('scope-remote-btn').addEventListener('click', () => setScope('remote'));
+  $('scope-all-btn').addEventListener('click', () => setScope('all'));
+
   $('theme-toggle-btn').addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     applyTheme(next);
@@ -1104,8 +1209,6 @@ function setupEvents() {
 
   $('refresh-btn').addEventListener('click', () => refresh(true));
   $('device-search').addEventListener('input', renderDevices);
-  $('filter-online-only').addEventListener('change', renderDevices);
-  $('filter-controllable-only').addEventListener('change', renderDevices);
 
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
@@ -1114,20 +1217,26 @@ function setupEvents() {
     }
   });
 
-  $('header-host-btn').addEventListener('click', () => {
-    const current = Boolean(state.config && state.config.hostEnabled);
-    handleToggleHost(!current);
-  });
-
   $('toggle-host').addEventListener('change', (e) => {
     handleToggleHost(e.target.checked);
   });
 
   $('btn-copy-ip').addEventListener('click', copyLocalIp);
   $('btn-hero-copy-ip').addEventListener('click', copyLocalIp);
-
   $('btn-copy-url').addEventListener('click', copyLocalRemoteUrl);
   $('btn-hero-copy-url').addEventListener('click', copyLocalRemoteUrl);
+
+  $('exit-node-select').addEventListener('change', async (e) => {
+    const target = e.target.value || '';
+    try {
+      await invoke('set_exit_node', { target, allowLan: true });
+      showToast(target ? `已切换出口节点：${target}` : '已取消出口节点');
+      await refresh();
+    } catch (err) {
+      showToast(`设置出口节点失败: ${err}`);
+      await refresh();
+    }
+  });
 
   $('toggle-advertise-exit').addEventListener('change', async (e) => {
     const enabled = e.target.checked;
@@ -1186,7 +1295,6 @@ function setupEvents() {
     }
   });
 
-  // Auto-parse when pasting an invite URL directly into the Auth Key input
   $('input-auth-key').addEventListener('paste', async (e) => {
     const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
     if (text.includes('://') && (text.includes('key=') || text.includes('authkey='))) {
@@ -1208,9 +1316,7 @@ function setupEvents() {
     enrollBtn.disabled = true;
 
     try {
-      await invoke('enroll', {
-        opts: { loginServer, authKey, hostname },
-      });
+      await invoke('enroll', { opts: { loginServer, authKey, hostname } });
       $('input-auth-key').value = '';
       feedback.textContent = '';
       showToast('入网成功！');
@@ -1256,8 +1362,8 @@ function setupEvents() {
     }
   });
 
-  $('btn-go-reenroll').addEventListener('click', () => switchTab('tab-network'));
-  $('btn-banner-update').addEventListener('click', () => switchTab('tab-network'));
+  $('btn-go-reenroll').addEventListener('click', () => switchTab('tab-settings'));
+  $('btn-banner-update').addEventListener('click', () => switchTab('tab-settings'));
   $('btn-check-update').addEventListener('click', () => runUpdateCheck(false));
 
   $('btn-install-update').addEventListener('click', async () => {
@@ -1281,7 +1387,7 @@ function setupEvents() {
   if (tauriEvent && typeof tauriEvent.listen === 'function') {
     tauriEvent.listen('syremote:trigger-refresh', () => refresh(true));
     tauriEvent.listen('syremote:trigger-update-check', () => {
-      switchTab('tab-network');
+      switchTab('tab-settings');
       runUpdateCheck(false);
     });
     tauriEvent.listen('syremote:quota-expired', (ev) => {
@@ -1301,7 +1407,6 @@ function startPolling() {
 
 async function init() {
   initTheme();
-  setupTabs();
   setupEvents();
   await loadMeta();
   await refresh(true);
