@@ -29,12 +29,12 @@ if [[ "$(uname -m)" != "arm64" ]]; then
 fi
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'chmod -R u+w "$TMP_DIR" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
 
 if [[ ! -x "${TS_DEST}/tailscaled" || ! -x "${TS_DEST}/tailscale" ]]; then
   TMP_GOPATH="${TMP_DIR}/gopath"
   mkdir -p "$TMP_GOPATH"
-  GOPATH="$TMP_GOPATH" GOBIN="" go install -trimpath -ldflags="-s -w" \
+  GOMODCACHE="$(go env GOMODCACHE)" GOPATH="$TMP_GOPATH" GOBIN="" go install -trimpath -ldflags="-s -w" \
     "tailscale.com/cmd/tailscaled@${TAILSCALE_VERSION}" \
     "tailscale.com/cmd/tailscale@${TAILSCALE_VERSION}"
 
