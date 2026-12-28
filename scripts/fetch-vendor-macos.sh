@@ -6,9 +6,9 @@ set -euo pipefail
 #  - Forked TailRemote macOS arm64 host (TailRemote.app, SHA-256 verified)
 
 TAILSCALE_VERSION="v1.106.6"
-TAILREMOTE_VERSION="2.5.0-syremote.2"
+TAILREMOTE_VERSION="2.5.1-syremote.1"
 TAILREMOTE_URL="https://github.com/xiaoguan521/tailremote/releases/download/v${TAILREMOTE_VERSION}/TailRemote-macos-arm64.zip"
-TAILREMOTE_SHA256="a503339626233063539907e476737667a6e8a9126be4ef45aaab3b25ee0ca45c"
+TAILREMOTE_SHA256="3af328a0feaf88979fba71ee49f3c2e31a91f40df4b7f719ab1bfdf7347e10b1"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR_DIR="${ROOT_DIR}/vendor"
