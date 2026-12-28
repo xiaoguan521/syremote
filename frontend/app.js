@@ -16,8 +16,10 @@ const tauriClipboard = window.__TAURI__ && window.__TAURI__.clipboardManager;
 const tauriWindowApi = window.__TAURI__ && window.__TAURI__.window;
 
 const THEME_STORAGE_KEY = 'syremote-theme-v2';
-// Pro features ("全部组网" view, Exit Node routing, and Settings relay-quota card) are hidden for now and reserved for future Pro release.
-const PRO_FEATURES_ENABLED = false;
+
+function isProEnabled() {
+  return Boolean(state.account && state.account.loggedIn && state.account.plan === 'pro');
+}
 
 async function invoke(cmd, args = {}) {
   if (!tauriCore || typeof tauriCore.invoke !== 'function') {
@@ -47,7 +49,22 @@ const state = {
   status: null,
   selfUrls: [],
   devices: [],
-  view: 'spotlight', // 'spotlight' | 'all' | 'settings'
+  account: {
+    loggedIn: false,
+    serverUrl: '',
+    username: '',
+    displayName: '',
+    plan: 'free',
+    isAdmin: false,
+    headscaleUserId: 0,
+    devicesCount: 0,
+  },
+  accountDevices: [],
+  assistSelf: null,
+  assistCodeVisible: false,
+  assistTargetPartnerId: '',
+  authMode: 'login',
+  view: 'spotlight', // 'spotlight' | 'all' | 'assist' | 'settings'
   selectedDeviceId: null,
   scope: 'remote', // 'remote' (TailRemote-only) | 'all' (all Tailscale peers)
   refreshing: false,
@@ -487,9 +504,11 @@ function showView(viewName) {
   state.view = viewName;
   $('view-spotlight').hidden = viewName !== 'spotlight';
   $('view-all').hidden = viewName !== 'all';
+  $('view-assist').hidden = viewName !== 'assist';
   $('view-settings').hidden = viewName !== 'settings';
 
   $('nav-all-devices').classList.toggle('active', viewName === 'all');
+  $('nav-assist').classList.toggle('active', viewName === 'assist');
   $('nav-settings').classList.toggle('active', viewName === 'settings');
 
   document.querySelectorAll('.sidebar-dev-btn').forEach((btn) => {
@@ -497,6 +516,13 @@ function showView(viewName) {
     btn.classList.toggle('active', isSel);
     btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
   });
+
+  if (viewName === 'assist') {
+    renderAssistView();
+    if (state.account && state.account.loggedIn) {
+      loadAssistSelf();
+    }
+  }
 }
 
 function selectDevice(deviceId) {
@@ -507,12 +533,12 @@ function selectDevice(deviceId) {
 
 function applyProFeatureVisibility() {
   document.querySelectorAll('[data-pro-feature="true"]').forEach((el) => {
-    el.hidden = !PRO_FEATURES_ENABLED;
+    el.hidden = !isProEnabled();
   });
 }
 
 function setScope(scope) {
-  state.scope = PRO_FEATURES_ENABLED && scope === 'all' ? 'all' : 'remote';
+  state.scope = isProEnabled() && scope === 'all' ? 'all' : 'remote';
   const remoteBtn = $('scope-remote-btn');
   const allBtn = $('scope-all-btn');
   const isRemote = state.scope === 'remote';
@@ -660,7 +686,7 @@ function renderSidebarDevices() {
 
   $('remote-count-badge').textContent = String(controllable.length);
   $('sidebar-all-count').textContent = String(
-    PRO_FEATURES_ENABLED ? state.devices.length : controllable.length,
+    isProEnabled() ? state.devices.length : controllable.length,
   );
 
   if (controllable.length === 0) {
@@ -891,7 +917,7 @@ function renderAllGrid() {
   $('scope-remote-count').textContent = String(controllable.length);
   $('scope-all-count').textContent = String(state.devices.length);
 
-  const baseList = (!PRO_FEATURES_ENABLED || state.scope === 'remote') ? controllable : state.devices;
+  const baseList = (!isProEnabled() || state.scope === 'remote') ? controllable : state.devices;
   const filtered = baseList.filter((d) => {
     if (!query) return true;
     const tagStr = Array.isArray(d.tags) ? d.tags.join(' ').toLowerCase() : '';
@@ -919,9 +945,9 @@ function renderAllGrid() {
       btn.textContent = '前往入网';
       btn.addEventListener('click', () => showView('settings'));
       act.appendChild(btn);
-    } else if ((!PRO_FEATURES_ENABLED || state.scope === 'remote') && !query) {
+    } else if ((!isProEnabled() || state.scope === 'remote') && !query) {
       h.textContent = '暂无已开启远控的在线设备';
-      if (PRO_FEATURES_ENABLED) {
+      if (isProEnabled()) {
         p.textContent = `当前组网内共有 ${state.devices.length} 个设备，但尚未探测到开启远控的主机。`;
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -934,7 +960,7 @@ function renderAllGrid() {
       }
     } else {
       h.textContent = '没有匹配的设备';
-      p.textContent = PRO_FEATURES_ENABLED ? '请调整搜索关键词或切换筛选范围。' : '请调整搜索关键词。';
+      p.textContent = isProEnabled() ? '请调整搜索关键词或切换筛选范围。' : '请调整搜索关键词。';
     }
 
     empty.append(h, p);
@@ -1011,7 +1037,7 @@ function openDeviceDetail(device, currentExitNode) {
 
   const tagsEl = $('detail-tags');
   const tagNodes = [];
-  if (PRO_FEATURES_ENABLED) {
+  if (isProEnabled()) {
     if (isCurrentExit) {
       const ex = document.createElement('span');
       ex.className = 'acl-chip';
@@ -1043,8 +1069,13 @@ function openDeviceDetail(device, currentExitNode) {
 
   $('detail-connect-btn').classList.toggle('hidden', !reachable);
 
+  const ownedAccountDev = findOwnedAccountDevice(device);
+  const canManage = Boolean(state.account && state.account.loggedIn && ownedAccountDev);
+  $('detail-rename-btn').classList.toggle('hidden', !canManage);
+  $('detail-delete-btn').classList.toggle('hidden', !canManage);
+
   const exitBtn = $('detail-exit-btn');
-  const showExit = PRO_FEATURES_ENABLED && Boolean(device.exitNodeOption && device.online && !isSelf);
+  const showExit = isProEnabled() && Boolean(device.exitNodeOption && device.online && !isSelf);
   exitBtn.classList.toggle('hidden', !showExit);
   if (showExit) {
     exitBtn.textContent = isCurrentExit ? '取消此出口节点' : '设为出口节点';
@@ -1291,6 +1322,358 @@ function setupDialogLightDismissFallback() {
   });
 }
 
+// --- Multi-User Account, Device Management & UU-Style Remote Assistance (v0.3.0) ---
+
+function formatPartnerId(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length !== 9) return digits || '--- --- ---';
+  return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6, 9)}`;
+}
+
+function stripErrorPrefix(err) {
+  const raw = String(err || '');
+  return raw.replace(/^\[[A-Z0-9_]+\]\s*/, '').trim();
+}
+
+function formatRemainingTime(isoStr) {
+  if (!isoStr) return '';
+  const diffMs = Date.parse(isoStr) - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return '即将过期';
+  const mins = Math.ceil(diffMs / 60000);
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `剩余 ${h} 小时 ${m} 分钟` : `剩余 ${h} 小时`;
+  }
+  return `剩余 ${mins} 分钟`;
+}
+
+function findOwnedAccountDevice(device) {
+  if (!device || !Array.isArray(state.accountDevices) || !state.accountDevices.length) return null;
+  const numId = Number(device.id);
+  const dns = String(device.dnsName || '').replace(/\.$/, '').toLowerCase();
+  return state.accountDevices.find((ad) => (
+    (Number.isFinite(numId) && numId > 0 && Number(ad.id) === numId) ||
+    (dns && String(ad.dnsName || '').replace(/\.$/, '').toLowerCase() === dns)
+  )) || null;
+}
+
+function renderAccountUI() {
+  const acc = state.account || {};
+  const loggedIn = Boolean(acc.loggedIn);
+
+  const avatar = $('sidebar-account-avatar');
+  const nameEl = $('sidebar-account-name');
+  const subEl = $('sidebar-account-sub');
+  const planBadge = $('sidebar-account-plan');
+
+  if (loggedIn) {
+    const display = acc.displayName || acc.username || '已登录';
+    avatar.textContent = display.slice(0, 1).toUpperCase();
+    avatar.classList.add('logged-in');
+    nameEl.textContent = display;
+    subEl.textContent = `@${acc.username}`;
+    planBadge.classList.toggle('hidden', acc.plan !== 'pro');
+  } else {
+    avatar.textContent = '?';
+    avatar.classList.remove('logged-in');
+    nameEl.textContent = '登录 / 注册账号';
+    subEl.textContent = '多用户独立分组';
+    planBadge.classList.add('hidden');
+  }
+
+  const badge = $('settings-account-badge');
+  badge.textContent = loggedIn ? '已登录' : '未登录';
+  badge.className = `pill-badge ${loggedIn ? 'badge-success' : ''}`;
+  $('settings-account-logged-out').hidden = loggedIn;
+  $('settings-account-logged-in').hidden = !loggedIn;
+  if (loggedIn) {
+    $('settings-account-user').textContent = acc.displayName && acc.displayName !== acc.username
+      ? `${acc.displayName} (@${acc.username})`
+      : acc.username;
+    $('settings-account-plan').textContent = acc.plan === 'pro' ? 'Pro 专业版' : '免费版';
+    $('settings-account-devcount').textContent = `${acc.devicesCount || state.accountDevices.length || 0} 台`;
+  }
+
+  applyProFeatureVisibility();
+  renderAssistView();
+}
+
+async function loadAccountSession(refreshRemote = false) {
+  try {
+    const sess = await invoke('account_get_session', { refresh: refreshRemote });
+    state.account = sess || { loggedIn: false };
+    renderAccountUI();
+    if (state.account.loggedIn) {
+      invoke('account_list_devices')
+        .then((devs) => {
+          if (Array.isArray(devs)) {
+            state.accountDevices = devs;
+            state.account.devicesCount = devs.length;
+            renderAccountUI();
+          }
+        })
+        .catch(() => {});
+      loadAssistSelf(true);
+    } else {
+      state.accountDevices = [];
+      state.assistSelf = null;
+      updateSidebarAssistBadge(0);
+    }
+  } catch (err) {
+    console.warn('loadAccountSession failed:', err);
+  }
+}
+
+function updateSidebarAssistBadge(count) {
+  const badge = $('sidebar-assist-badge');
+  const n = Number(count) || 0;
+  badge.textContent = String(n);
+  badge.classList.toggle('hidden', n <= 0);
+}
+
+function renderAssistView() {
+  const loggedIn = Boolean(state.account && state.account.loggedIn);
+  $('assist-login-gate').hidden = loggedIn;
+  $('assist-workspace').hidden = !loggedIn;
+  if (!loggedIn) {
+    updateSidebarAssistBadge(0);
+    return;
+  }
+
+  const selfInfo = state.assistSelf;
+  $('toggle-assist-enabled').checked = Boolean(selfInfo && selfInfo.assistEnabled);
+  $('assist-partner-id').textContent = selfInfo && selfInfo.partnerId
+    ? formatPartnerId(selfInfo.partnerId)
+    : '--- --- ---';
+
+  $('assist-code-label').textContent = selfInfo && selfInfo.isCustomCode
+    ? '设备验证码（自定义）'
+    : '设备验证码';
+
+  const rawCode = (selfInfo && selfInfo.code) || '';
+  if (!rawCode) {
+    $('assist-code-value').textContent = '••••••';
+  } else if (state.assistCodeVisible) {
+    $('assist-code-value').textContent = rawCode;
+  } else {
+    $('assist-code-value').textContent = '•'.repeat(Math.max(6, rawCode.length));
+  }
+
+  $('assist-self-hint').textContent = selfInfo && selfInfo.assistEnabled
+    ? '已开启远程协助：对方凭伙伴 ID 和验证码可临时连接本机（默认 2 小时自动失效，关闭开关将立即断开所有协助连接）。'
+    : '当前未开启远程协助：开启后将同步启用本机远控权限，对方凭伙伴 ID 和验证码可临时协助本机。';
+
+  // Render Recent Partners chips
+  const recents = (state.config && Array.isArray(state.config.recentPartners))
+    ? state.config.recentPartners
+    : [];
+  const recentBlock = $('assist-recent-block');
+  const recentList = $('assist-recent-list');
+  recentBlock.hidden = recents.length === 0;
+  if (recents.length > 0) {
+    const chips = recents.map((item) => {
+      const chip = document.createElement('span');
+      chip.className = 'recent-partner-chip';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'recent-chip-btn';
+      btn.textContent = item.label && item.label !== item.partnerId
+        ? `${item.partnerId} · ${item.label}`
+        : item.partnerId;
+      btn.title = `向 ${formatPartnerId(item.partnerId)} 发起远程协助`;
+      btn.addEventListener('click', () => {
+        $('input-assist-partner-id').value = formatPartnerId(item.partnerId);
+        openAssistCodeDialog(item.partnerId);
+      });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'recent-chip-del';
+      del.textContent = '×';
+      del.title = '移除记录';
+      del.setAttribute('aria-label', `移除 ${item.partnerId}`);
+      del.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          state.config = await invoke('assist_remove_recent', { partnerId: item.partnerId });
+          renderAssistView();
+        } catch (err) {
+          showToast(`移除记录失败: ${err}`);
+        }
+      });
+
+      chip.append(btn, del);
+      return chip;
+    });
+    recentList.replaceChildren(...chips);
+  } else {
+    recentList.replaceChildren();
+  }
+
+  // Render Active Temporary Grants
+  const grants = (selfInfo && Array.isArray(selfInfo.activeGrants)) ? selfInfo.activeGrants : [];
+  updateSidebarAssistBadge(grants.length);
+  const grantsCard = $('assist-grants-card');
+  const grantsList = $('assist-grants-list');
+  grantsCard.hidden = grants.length === 0;
+  $('assist-grants-count').textContent = `${grants.length} 个活跃`;
+
+  if (grants.length > 0) {
+    const rows = grants.map((g) => {
+      const row = document.createElement('div');
+      row.className = 'assist-grant-row';
+
+      const info = document.createElement('div');
+      info.className = 'assist-grant-info';
+
+      const title = document.createElement('div');
+      title.className = 'assist-grant-title';
+      const dir = document.createElement('span');
+      dir.className = `assist-grant-dir${g.direction === 'incoming' ? ' incoming' : ''}`;
+      dir.textContent = g.direction === 'incoming' ? '对方协助本机' : '正在协助对方';
+      const peerText = document.createElement('span');
+      peerText.textContent = g.peerName || '远端设备';
+      title.append(dir, peerText);
+
+      const meta = document.createElement('div');
+      meta.className = 'assist-grant-meta';
+      const parts = [];
+      if (g.peerUsername) parts.push(`@${g.peerUsername}`);
+      if (g.peerPartnerId) parts.push(`ID ${formatPartnerId(g.peerPartnerId)}`);
+      const rem = formatRemainingTime(g.expiresAt);
+      if (rem) parts.push(rem);
+      meta.textContent = parts.join(' · ');
+
+      info.append(title, meta);
+
+      const revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'btn btn-danger-subtle btn-sm';
+      revokeBtn.textContent = '断开协助';
+      revokeBtn.addEventListener('click', async () => {
+        revokeBtn.disabled = true;
+        try {
+          await invoke('assist_revoke_grant', { grantId: g.id });
+          showToast('已断开协助连接并恢复账号隔离');
+          await loadAssistSelf();
+          await refresh(true);
+        } catch (err) {
+          showToast(`断开失败: ${stripErrorPrefix(err)}`);
+          revokeBtn.disabled = false;
+        }
+      });
+
+      row.append(info, revokeBtn);
+      return row;
+    });
+    grantsList.replaceChildren(...rows);
+  } else {
+    grantsList.replaceChildren();
+  }
+}
+
+async function loadAssistSelf(silent = false) {
+  if (!state.account || !state.account.loggedIn) return;
+  try {
+    state.assistSelf = await invoke('assist_get_self');
+    renderAssistView();
+  } catch (err) {
+    if (!silent) {
+      $('assist-self-hint').textContent = stripErrorPrefix(err);
+    }
+  }
+}
+
+function setAuthModalMode(mode) {
+  state.authMode = mode === 'register' ? 'register' : 'login';
+  const isReg = state.authMode === 'register';
+  $('auth-tab-login').classList.toggle('active', !isReg);
+  $('auth-tab-login').setAttribute('aria-selected', !isReg ? 'true' : 'false');
+  $('auth-tab-register').classList.toggle('active', isReg);
+  $('auth-tab-register').setAttribute('aria-selected', isReg ? 'true' : 'false');
+  $('auth-displayname-group').hidden = !isReg;
+  $('auth-invite-group').hidden = !isReg;
+  $('auth-password-input').autocomplete = isReg ? 'new-password' : 'current-password';
+  $('account-auth-submit-btn').textContent = isReg ? '注册并自动入网' : '登录并自动入网';
+  $('auth-error-msg').hidden = true;
+}
+
+async function probeServerInviteRequirement(serverUrl) {
+  if (!serverUrl || !serverUrl.startsWith('http')) return;
+  try {
+    const health = await invoke('account_server_health', { serverUrl });
+    if (health && health.requireInviteCode) {
+      $('auth-invite-label').textContent = '邀请码（必填）';
+    } else {
+      $('auth-invite-label').textContent = '邀请码（可选）';
+    }
+  } catch {
+    // Ignore probe errors until user submits.
+  }
+}
+
+function openAuthDialog(mode = 'login') {
+  setAuthModalMode(mode);
+  const serverInput = $('auth-server-input');
+  if (!serverInput.value) {
+    serverInput.value =
+      (state.account && state.account.serverUrl) ||
+      (state.config && state.config.loginServer) ||
+      $('input-login-server').value ||
+      '';
+  }
+  $('auth-error-msg').hidden = true;
+  const dlg = $('account-auth-dialog');
+  if (!dlg.open) dlg.showModal();
+  probeServerInviteRequirement(serverInput.value.trim());
+}
+
+function openAssistCodeDialog(rawPartnerId) {
+  const digits = String(rawPartnerId || '').replace(/\D/g, '');
+  if (digits.length !== 9) {
+    showToast('请输入完整的 9 位伙伴 ID');
+    $('input-assist-partner-id').focus();
+    return;
+  }
+  state.assistTargetPartnerId = digits;
+  $('assist-code-dialog-sub').textContent = `正在对 ${formatPartnerId(digits)} 发起远程协助`;
+  const input = $('input-assist-verify-code');
+  input.value = '';
+  input.type = 'password';
+  input.classList.remove('is-error');
+  $('assist-code-error').hidden = true;
+  const dlg = $('assist-code-dialog');
+  if (!dlg.open) dlg.showModal();
+  input.focus();
+}
+
+function openCustomCodeDialog() {
+  const input = $('input-assist-custom-code');
+  input.value = state.assistSelf && state.assistSelf.isCustomCode ? (state.assistSelf.code || '') : '';
+  $('assist-custom-error').hidden = true;
+  const dlg = $('assist-custom-code-dialog');
+  if (!dlg.open) dlg.showModal();
+  input.focus();
+}
+
+function openRenameDeviceDialog(device) {
+  const owned = findOwnedAccountDevice(device);
+  if (!owned) {
+    showToast('仅支持重命名当前账号下的设备');
+    return;
+  }
+  const input = $('input-rename-device');
+  input.value = owned.givenName || device.hostName || '';
+  $('rename-device-error').hidden = true;
+  const dlg = $('rename-device-dialog');
+  dlg.dataset.nodeId = String(owned.id);
+  if (!dlg.open) dlg.showModal();
+  input.focus();
+  input.select();
+}
+
 function setupEvents() {
   setupWindowControls();
   setupDialogLightDismissFallback();
@@ -1301,7 +1684,384 @@ function setupEvents() {
     renderAllGrid();
   });
 
+  $('nav-assist').addEventListener('click', () => showView('assist'));
   $('nav-settings').addEventListener('click', () => showView('settings'));
+
+  // Sidebar Account Pill + Settings Account buttons
+  $('sidebar-account-btn').addEventListener('click', () => {
+    if (state.account && state.account.loggedIn) {
+      showView('settings');
+    } else {
+      openAuthDialog('login');
+    }
+  });
+  $('btn-assist-go-login').addEventListener('click', () => openAuthDialog('login'));
+  $('btn-settings-open-login').addEventListener('click', () => openAuthDialog('login'));
+  $('btn-settings-open-register').addEventListener('click', () => openAuthDialog('register'));
+
+  // Account Auth Modal events
+  const authDialog = $('account-auth-dialog');
+  $('account-auth-close-btn').addEventListener('click', () => authDialog.close());
+  $('account-auth-cancel-btn').addEventListener('click', () => authDialog.close());
+  $('auth-tab-login').addEventListener('click', () => setAuthModalMode('login'));
+  $('auth-tab-register').addEventListener('click', () => {
+    setAuthModalMode('register');
+    probeServerInviteRequirement($('auth-server-input').value.trim());
+  });
+  $('auth-server-input').addEventListener('blur', () => {
+    probeServerInviteRequirement($('auth-server-input').value.trim());
+  });
+
+  const submitAccountAuth = async () => {
+    const serverUrl = $('auth-server-input').value.trim();
+    const username = $('auth-username-input').value.trim();
+    const password = $('auth-password-input').value;
+    const displayName = $('auth-displayname-input').value.trim();
+    const inviteCode = $('auth-invite-input').value.trim();
+    const errEl = $('auth-error-msg');
+    const submitBtn = $('account-auth-submit-btn');
+
+    errEl.hidden = true;
+    if (!serverUrl || !username || !password) {
+      errEl.textContent = '请完整填写服务器地址、用户名和密码';
+      errEl.hidden = false;
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = state.authMode === 'register' ? '正在注册并入网...' : '正在登录并入网...';
+    try {
+      const res = state.authMode === 'register'
+        ? await invoke('account_register', {
+            serverUrl,
+            username,
+            password,
+            displayName,
+            inviteCode,
+            autoEnroll: true,
+          })
+        : await invoke('account_login', {
+            serverUrl,
+            username,
+            password,
+            autoEnroll: true,
+          });
+      state.account = res.session;
+      $('auth-password-input').value = '';
+      authDialog.close();
+      renderAccountUI();
+      await refresh(true);
+      await loadAccountSession(true);
+      if (res.enrollError) {
+        showToast(`账号已登录，但自动入网失败：${res.enrollError}`, 6000);
+      } else {
+        showToast(`欢迎回来，${res.session.displayName || res.session.username}！设备已自动入网`);
+      }
+    } catch (err) {
+      errEl.textContent = stripErrorPrefix(err);
+      errEl.hidden = false;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = state.authMode === 'register' ? '注册并自动入网' : '登录并自动入网';
+    }
+  };
+  $('account-auth-submit-btn').addEventListener('click', submitAccountAuth);
+  $('auth-password-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitAccountAuth();
+    }
+  });
+
+  $('btn-account-auto-enroll').addEventListener('click', async () => {
+    const btn = $('btn-account-auto-enroll');
+    btn.disabled = true;
+    btn.textContent = '正在同步入网...';
+    try {
+      await invoke('account_auto_enroll', { hostname: $('input-hostname').value.trim() || null });
+      showToast('本机已重新入网并同步至当前账号分组');
+      await refresh(true);
+      await loadAccountSession(true);
+    } catch (err) {
+      showToast(`自动入网失败: ${stripErrorPrefix(err)}`, 5000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '一键入网 / 同步本机';
+    }
+  });
+
+  $('btn-account-logout').addEventListener('click', async () => {
+    const ok = await confirmAction(
+      '退出当前账号？',
+      '退出后本机将清除登录凭据并注销当前分组网络。',
+      '退出账号',
+      '取消',
+      true,
+    );
+    if (!ok) return;
+    try {
+      await invoke('account_logout', { disconnectNetwork: true });
+      state.account = { loggedIn: false };
+      state.accountDevices = [];
+      state.assistSelf = null;
+      renderAccountUI();
+      await refresh(true);
+      showToast('已退出账号');
+    } catch (err) {
+      showToast(`退出失败: ${err}`);
+    }
+  });
+
+  // Device Rename & Delete actions in Device Detail Modal
+  $('detail-rename-btn').addEventListener('click', () => {
+    const dev = state.detailDevice;
+    if (!dev) return;
+    $('device-detail-dialog').close();
+    openRenameDeviceDialog(dev);
+  });
+
+  $('detail-delete-btn').addEventListener('click', async () => {
+    const dev = state.detailDevice;
+    const owned = findOwnedAccountDevice(dev);
+    if (!owned) return;
+    $('device-detail-dialog').close();
+    const ok = await confirmAction(
+      `移除设备「${dev.hostName || owned.givenName}」？`,
+      '移除后该设备将从当前账号的私密组网中解绑，并断开关联的远程协助通道。',
+      '确认移除',
+      '取消',
+      true,
+    );
+    if (!ok) return;
+    try {
+      await invoke('account_delete_device', { nodeId: owned.id });
+      showToast('已移除设备');
+      await loadAccountSession(true);
+      await refresh(true);
+    } catch (err) {
+      showToast(`移除设备失败: ${stripErrorPrefix(err)}`, 5000);
+    }
+  });
+
+  const renameDlg = $('rename-device-dialog');
+  $('rename-device-close-btn').addEventListener('click', () => renameDlg.close());
+  $('rename-device-cancel-btn').addEventListener('click', () => renameDlg.close());
+  $('rename-device-save-btn').addEventListener('click', async () => {
+    const nodeId = Number(renameDlg.dataset.nodeId || 0);
+    const name = $('input-rename-device').value.trim();
+    const errEl = $('rename-device-error');
+    if (!nodeId || !name) {
+      errEl.textContent = '请输入有效的设备名称';
+      errEl.hidden = false;
+      return;
+    }
+    const saveBtn = $('rename-device-save-btn');
+    saveBtn.disabled = true;
+    errEl.hidden = true;
+    try {
+      await invoke('account_rename_device', { nodeId, name });
+      renameDlg.close();
+      showToast(`已将设备重命名为 ${name}`);
+      await loadAccountSession(true);
+      await refresh(true);
+    } catch (err) {
+      errEl.textContent = stripErrorPrefix(err);
+      errEl.hidden = false;
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  // UU-Style Remote Assistance View Controls
+  $('toggle-assist-enabled').addEventListener('change', async (e) => {
+    const wantEnable = e.target.checked;
+    if (wantEnable) {
+      e.target.checked = false;
+      const ok = await confirmAction(
+        '确认允许他人远程协助本机？',
+        '开启后，其他账号用户输入本机 9 位伙伴 ID 与 6 位设备验证码即可临时连接本机桌面（默认 2 小时后自动断开，您可随时一键关闭）。开启协助将同步启用本机远控服务。',
+        '确认开启协助',
+        '暂不开启',
+        false,
+      );
+      if (!ok) return;
+    }
+    try {
+      state.assistSelf = await invoke('assist_update_config', {
+        assistEnabled: wantEnable,
+        refreshCode: false,
+        customCode: null,
+      });
+      renderAssistView();
+      await refresh(true);
+      showToast(wantEnable ? '已开启「允许他人远程协助」' : '已关闭远程协助并断开所有临时协助连接');
+    } catch (err) {
+      showToast(`更新协助状态失败: ${stripErrorPrefix(err)}`, 5000);
+      await loadAssistSelf(true);
+    }
+  });
+
+  $('btn-assist-eye').addEventListener('click', () => {
+    state.assistCodeVisible = !state.assistCodeVisible;
+    renderAssistView();
+  });
+
+  $('btn-assist-refresh').addEventListener('click', async () => {
+    try {
+      state.assistSelf = await invoke('assist_update_config', {
+        assistEnabled: null,
+        refreshCode: true,
+        customCode: null,
+      });
+      renderAssistView();
+      showToast('已生成新的 6 位随机验证码');
+    } catch (err) {
+      showToast(`刷新验证码失败: ${stripErrorPrefix(err)}`);
+    }
+  });
+
+  $('btn-assist-custom').addEventListener('click', () => openCustomCodeDialog());
+
+  $('btn-assist-copy-share').addEventListener('click', async () => {
+    if (!state.assistSelf || !state.assistSelf.partnerId) {
+      showToast('尚未获取到本机伙伴 ID，请先完成入网');
+      return;
+    }
+    const shareText = `SyRemote 远程协助\n伙伴 ID：${formatPartnerId(state.assistSelf.partnerId)}\n设备验证码：${state.assistSelf.code || ''}`;
+    try {
+      await copyText(shareText);
+      showToast('已复制伙伴 ID 和设备验证码，可直接发送给协助者');
+    } catch {
+      showToast('复制失败，请手动选中复制');
+    }
+  });
+
+  // Partner ID input formatting & connect button
+  const partnerInput = $('input-assist-partner-id');
+  partnerInput.addEventListener('input', () => {
+    const digits = partnerInput.value.replace(/\D/g, '').slice(0, 9);
+    if (digits.length > 6) {
+      partnerInput.value = `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
+    } else if (digits.length > 3) {
+      partnerInput.value = `${digits.slice(0, 3)} ${digits.slice(3)}`;
+    } else {
+      partnerInput.value = digits;
+    }
+  });
+  partnerInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openAssistCodeDialog(partnerInput.value);
+    }
+  });
+  $('btn-assist-connect').addEventListener('click', () => openAssistCodeDialog(partnerInput.value));
+
+  $('btn-assist-clear-recent').addEventListener('click', async () => {
+    try {
+      state.config = await invoke('assist_clear_recent');
+      renderAssistView();
+      showToast('已清空最近连接记录');
+    } catch (err) {
+      showToast(`清空失败: ${err}`);
+    }
+  });
+
+  // Verification Code Modal ("输入设备验证码")
+  const codeDlg = $('assist-code-dialog');
+  $('assist-code-close-btn').addEventListener('click', () => codeDlg.close());
+  $('assist-code-cancel-btn').addEventListener('click', () => codeDlg.close());
+  $('btn-assist-verify-eye').addEventListener('click', () => {
+    const inp = $('input-assist-verify-code');
+    inp.type = inp.type === 'password' ? 'text' : 'password';
+  });
+
+  const submitAssistConnect = async () => {
+    const codeInput = $('input-assist-verify-code');
+    const errEl = $('assist-code-error');
+    const submitBtn = $('assist-code-submit-btn');
+    const code = codeInput.value.trim();
+    if (!code) {
+      codeInput.classList.add('is-error');
+      errEl.textContent = '请输入设备验证码';
+      errEl.hidden = false;
+      codeInput.focus();
+      return;
+    }
+
+    codeInput.classList.remove('is-error');
+    errEl.hidden = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '正在建立加密通道...';
+    try {
+      const res = await invoke('assist_connect', {
+        partnerId: state.assistTargetPartnerId,
+        code,
+      });
+      if (res && res.config) state.config = res.config;
+      codeDlg.close();
+      showToast(`已建立临时协助连接，正在打开 ${(res && res.target && (res.target.givenName || res.target.name)) || '远程桌面'}...`, 5000);
+      await loadAssistSelf(true);
+      await refresh(true);
+    } catch (err) {
+      codeInput.classList.add('is-error');
+      errEl.textContent = stripErrorPrefix(err) || '验证码错误，请重新输入';
+      errEl.hidden = false;
+      codeInput.select();
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '连接';
+    }
+  };
+  $('assist-code-submit-btn').addEventListener('click', submitAssistConnect);
+  $('input-assist-verify-code').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitAssistConnect();
+    }
+  });
+
+  // Custom Fixed Code Modal
+  const customDlg = $('assist-custom-code-dialog');
+  $('assist-custom-close-btn').addEventListener('click', () => customDlg.close());
+  $('assist-custom-cancel-btn').addEventListener('click', () => customDlg.close());
+  $('btn-assist-restore-random').addEventListener('click', async () => {
+    try {
+      state.assistSelf = await invoke('assist_update_config', {
+        assistEnabled: null,
+        refreshCode: true,
+        customCode: '',
+      });
+      customDlg.close();
+      renderAssistView();
+      showToast('已恢复为 6 位随机验证码');
+    } catch (err) {
+      $('assist-custom-error').textContent = stripErrorPrefix(err);
+      $('assist-custom-error').hidden = false;
+    }
+  });
+  $('assist-custom-save-btn').addEventListener('click', async () => {
+    const val = $('input-assist-custom-code').value.trim();
+    const errEl = $('assist-custom-error');
+    if (val.length < 6 || val.length > 16 || /\s/.test(val)) {
+      errEl.textContent = '自定义验证码需为 6-16 位非空白字符';
+      errEl.hidden = false;
+      return;
+    }
+    errEl.hidden = true;
+    try {
+      state.assistSelf = await invoke('assist_update_config', {
+        assistEnabled: null,
+        refreshCode: false,
+        customCode: val,
+      });
+      customDlg.close();
+      renderAssistView();
+      showToast('已保存自定义设备验证码');
+    } catch (err) {
+      errEl.textContent = stripErrorPrefix(err);
+      errEl.hidden = false;
+    }
+  });
 
   // Spotlight Hero Stage & Quick Action Dock
   const connectSelected = () => {
@@ -1609,6 +2369,7 @@ async function init() {
   setupEvents();
   await loadMeta();
   await refresh(true);
+  await loadAccountSession(true);
   startPolling();
   if (!state.config || state.config.autoCheckUpdates !== false) {
     runUpdateCheck(true);

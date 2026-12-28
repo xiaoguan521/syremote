@@ -324,6 +324,7 @@ mod tests {
     fn make_peer(id: &str, is_direct: bool, rx: u64, tx: u64) -> NodeInfo {
         NodeInfo {
             id: id.into(),
+            public_key: String::new(),
             host_name: id.into(),
             dns_name: format!("{id}.tailnet.internal"),
             os: "windows".into(),

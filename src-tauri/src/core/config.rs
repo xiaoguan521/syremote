@@ -6,6 +6,16 @@ pub const DEFAULT_SERVE_PORTS: [u16; 2] = [443, 7443];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RecentPartner {
+    pub partner_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub last_used_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SyRemoteConfig {
     /// Headscale control server URL. Empty means Tailscale official control plane.
     #[serde(default)]
@@ -39,6 +49,10 @@ pub struct SyRemoteConfig {
     /// UI theme: "light" | "dark" | "system".
     #[serde(default = "default_theme")]
     pub theme: String,
+
+    /// Recently connected remote-assistance 9-digit partner IDs (non-secret history).
+    #[serde(default)]
+    pub recent_partners: Vec<RecentPartner>,
 }
 
 fn default_true() -> bool {
@@ -64,6 +78,7 @@ impl Default for SyRemoteConfig {
             advertise_exit_node: false,
             auto_check_updates: true,
             theme: "system".to_string(),
+            recent_partners: Vec::new(),
         }
     }
 }
@@ -84,6 +99,28 @@ impl SyRemoteConfig {
         if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
             self.theme = "system".to_string();
         }
+
+        let mut deduped: Vec<RecentPartner> = Vec::with_capacity(self.recent_partners.len().min(8));
+        for mut item in self.recent_partners.drain(..) {
+            let digits: String = item
+                .partner_id
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            if digits.len() != 9 {
+                continue;
+            }
+            if deduped.iter().any(|p| p.partner_id == digits) {
+                continue;
+            }
+            item.partner_id = digits;
+            item.label = item.label.trim().to_string();
+            deduped.push(item);
+            if deduped.len() >= 8 {
+                break;
+            }
+        }
+        self.recent_partners = deduped;
 
         self
     }
@@ -126,6 +163,18 @@ mod tests {
             advertise_exit_node: true,
             auto_check_updates: true,
             theme: "invalid".into(),
+            recent_partners: vec![
+                RecentPartner {
+                    partner_id: "495 836 426".into(),
+                    label: " Bob PC ".into(),
+                    last_used_at: String::new(),
+                },
+                RecentPartner {
+                    partner_id: "495836426".into(),
+                    label: "dup".into(),
+                    last_used_at: String::new(),
+                },
+            ],
         }
         .normalize();
 
@@ -135,6 +184,8 @@ mod tests {
         assert_eq!(cfg.serve_ports, vec![443, 7443]);
         assert_eq!(cfg.exit_node, "exit-1");
         assert_eq!(cfg.theme, "system");
+        assert_eq!(cfg.recent_partners.len(), 1);
+        assert_eq!(cfg.recent_partners[0].partner_id, "495836426");
     }
 
     #[test]

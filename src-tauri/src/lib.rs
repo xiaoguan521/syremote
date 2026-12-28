@@ -1,7 +1,11 @@
 pub mod core;
 mod tray;
 
-use crate::core::config::SyRemoteConfig;
+use crate::core::account::{
+    self, AccountDeviceInfo, AccountSession, AssistConnectResponse, AssistSelfResponse,
+    PublicAccountSession, ServerHealth,
+};
+use crate::core::config::{RecentPartner, SyRemoteConfig};
 use crate::core::host::{host_health_check, HostManager};
 use crate::core::localapi;
 use crate::core::quota::{resolve_relay_limit_bytes, QuotaSnapshot, RelayQuotaTracker};
@@ -48,6 +52,7 @@ pub(crate) struct AppState {
     paths: AppPaths,
     http_client: reqwest::Client,
     pub(crate) config: Mutex<SyRemoteConfig>,
+    account_session: Mutex<Option<AccountSession>>,
     quota: Mutex<RelayQuotaTracker>,
     host: Mutex<HostManager>,
     daemon_child: Mutex<Option<Child>>,
@@ -980,65 +985,221 @@ async fn list_devices(
     })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountAuthActionResult {
+    session: PublicAccountSession,
+    enrolled: bool,
+    enroll_error: Option<String>,
+    status: Option<StatusResponse>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistConnectActionResult {
+    opened: bool,
+    url: String,
+    grant_id: u64,
+    expires_at: String,
+    target: crate::core::account::AssistTargetInfo,
+    config: SyRemoteConfig,
+}
+
+impl AppState {
+    fn require_session(&self) -> Result<AccountSession, String> {
+        self.account_session
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "请先登录 SyRemote 账号".to_string())
+    }
+
+    async fn local_self_identity(&self) -> Result<(u64, String), String> {
+        let raw = self
+            .fetch_status_raw(Duration::from_secs(5))
+            .await
+            .map_err(|_| "本机尚未连接网络，请先登录账号并完成入网".to_string())?;
+        let status = parse_status(&raw).map_err(|e| e.to_string())?;
+        let self_node = status
+            .self_node
+            .ok_or_else(|| "未检测到本机节点状态，请先完成入网".to_string())?;
+        let node_id = self_node.id.trim().parse::<u64>().unwrap_or(0);
+        let node_key = self_node.public_key.trim().to_string();
+        if node_id == 0 && node_key.is_empty() {
+            return Err("无法获取本机节点标识，请稍后刷新重试".to_string());
+        }
+        Ok((node_id, node_key))
+    }
+
+    async fn enroll_internal(
+        &self,
+        app: &AppHandle,
+        opts: EnrollOptions,
+    ) -> Result<StatusResponse, String> {
+        let merged = {
+            let cfg = self.config.lock().unwrap();
+            EnrollOptions {
+                login_server: if opts.login_server.trim().is_empty() {
+                    cfg.login_server.clone()
+                } else {
+                    opts.login_server.trim().to_string()
+                },
+                auth_key: opts.auth_key.trim().to_string(),
+                hostname: if opts.hostname.trim().is_empty() {
+                    cfg.hostname.clone()
+                } else {
+                    opts.hostname.trim().to_string()
+                },
+                exit_node: cfg.exit_node.clone(),
+                advertise_exit_node: cfg.advertise_exit_node,
+            }
+        };
+
+        let args = build_up_args(&merged).map_err(|e| e.to_string())?;
+        let svc = self.start_service().await;
+        if !svc.success {
+            return Err(if !svc.hint.is_empty() {
+                svc.hint
+            } else {
+                format!("网络守护进程未能启动: {}", svc.reason)
+            });
+        }
+
+        self.run_cli(args, Duration::from_secs(60)).await?;
+        self.quota.lock().unwrap().reset_for_new_enrollment("");
+
+        let host_enabled = {
+            let mut cfg = self.config.lock().unwrap();
+            if !opts.login_server.trim().is_empty() {
+                cfg.login_server = opts.login_server.trim().to_string();
+            }
+            if !opts.hostname.trim().is_empty() {
+                cfg.hostname = opts.hostname.trim().to_string();
+            }
+            let saved = cfg
+                .save(&self.paths.config_file)
+                .map_err(|e| format!("failed to save config: {e}"))?;
+            *cfg = saved;
+            cfg.host_enabled
+        };
+
+        if host_enabled {
+            let _ = self.start_host_attached();
+            self.ensure_serve().await;
+        }
+
+        Ok(self.get_status_internal(app).await)
+    }
+
+    async fn open_device_internal(
+        &self,
+        #[cfg_attr(target_os = "windows", allow(unused_variables))] app: &AppHandle,
+        raw_url: &str,
+        #[cfg_attr(target_os = "windows", allow(unused_variables))] title: Option<&str>,
+    ) -> Result<OpenDeviceResult, String> {
+        if self.quota.lock().unwrap().snapshot().expired {
+            return Err("中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网".into());
+        }
+
+        let known = self.known_peer_hosts.lock().unwrap().clone();
+        let validated = validate_viewer_url(raw_url, Some(&known)).map_err(|e| e.to_string())?;
+
+        let seq = self.viewer_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let label = format!("viewer-{seq}");
+
+        #[cfg(target_os = "windows")]
+        {
+            open_windows_viewer_window(&validated)?;
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let allowed_origin = validated.origin();
+            let win_title = format!(
+                "SyRemote — {}",
+                title
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Remote Desktop")
+            );
+
+            WebviewWindowBuilder::new(app, &label, WebviewUrl::External(validated.clone()))
+                .title(win_title)
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(800.0, 600.0)
+                .center()
+                .focused(true)
+                .background_color(tauri::window::Color(9, 9, 11, 255))
+                .disable_drag_drop_handler()
+                .on_navigation(move |target_url| {
+                    is_allowed_viewer_navigation(target_url, &allowed_origin)
+                })
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .build()
+                .map_err(|e| format!("无法打开远程窗口: {e}"))?;
+        }
+
+        Ok(OpenDeviceResult {
+            opened: true,
+            url: validated.to_string(),
+            label,
+        })
+    }
+
+    fn persist_auth_session(
+        &self,
+        server_url: &str,
+        auth: &account::AuthResponse,
+    ) -> Result<AccountSession, String> {
+        let sess = AccountSession {
+            server_url: server_url.to_string(),
+            token: auth.token.clone(),
+            username: auth.account.username.clone(),
+            display_name: auth.account.display_name.clone(),
+            plan: auth.account.plan.clone(),
+            is_admin: auth.account.is_admin,
+            headscale_user_id: auth.account.headscale_user_id,
+        };
+        account::save_session(&self.paths.session_file, &sess)
+            .map_err(|e| format!("保存登录凭据失败: {e}"))?;
+        *self.account_session.lock().unwrap() = Some(sess.clone());
+
+        {
+            let mut cfg = self.config.lock().unwrap();
+            cfg.login_server = server_url.to_string();
+            if let Ok(saved) = cfg.save(&self.paths.config_file) {
+                *cfg = saved;
+            }
+        }
+
+        Ok(sess)
+    }
+
+    fn record_recent_partner(&self, partner_id: &str, label: &str) -> SyRemoteConfig {
+        let mut cfg = self.config.lock().unwrap();
+        cfg.recent_partners.retain(|p| p.partner_id != partner_id);
+        cfg.recent_partners.insert(
+            0,
+            RecentPartner {
+                partner_id: partner_id.to_string(),
+                label: label.trim().to_string(),
+                last_used_at: chrono::Utc::now().to_rfc3339(),
+            },
+        );
+        if let Ok(saved) = cfg.save(&self.paths.config_file) {
+            *cfg = saved.clone();
+            return saved;
+        }
+        cfg.clone()
+    }
+}
+
 #[tauri::command]
 async fn enroll(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     opts: EnrollOptions,
 ) -> Result<StatusResponse, String> {
-    let merged = {
-        let cfg = state.config.lock().unwrap();
-        EnrollOptions {
-            login_server: if opts.login_server.trim().is_empty() {
-                cfg.login_server.clone()
-            } else {
-                opts.login_server.trim().to_string()
-            },
-            auth_key: opts.auth_key.trim().to_string(),
-            hostname: if opts.hostname.trim().is_empty() {
-                cfg.hostname.clone()
-            } else {
-                opts.hostname.trim().to_string()
-            },
-            exit_node: cfg.exit_node.clone(),
-            advertise_exit_node: cfg.advertise_exit_node,
-        }
-    };
-
-    let args = build_up_args(&merged).map_err(|e| e.to_string())?;
-    let svc = state.start_service().await;
-    if !svc.success {
-        return Err(if !svc.hint.is_empty() {
-            svc.hint
-        } else {
-            format!("网络守护进程未能启动: {}", svc.reason)
-        });
-    }
-
-    state.run_cli(args, Duration::from_secs(60)).await?;
-    state.quota.lock().unwrap().reset_for_new_enrollment("");
-
-    let host_enabled = {
-        let mut cfg = state.config.lock().unwrap();
-        if !opts.login_server.trim().is_empty() {
-            cfg.login_server = opts.login_server.trim().to_string();
-        }
-        if !opts.hostname.trim().is_empty() {
-            cfg.hostname = opts.hostname.trim().to_string();
-        }
-        let saved = cfg
-            .save(&state.paths.config_file)
-            .map_err(|e| format!("failed to save config: {e}"))?;
-        *cfg = saved;
-        cfg.host_enabled
-    };
-
-    if host_enabled {
-        let _ = state.start_host_attached();
-        state.ensure_serve().await;
-    }
-
-    Ok(state.get_status_internal(&app).await)
+    state.enroll_internal(&app, opts).await
 }
 
 #[tauri::command]
@@ -1189,63 +1350,443 @@ fn open_windows_viewer_window(url: &url::Url) -> Result<(), String> {
 #[tauri::command]
 async fn open_device(
     state: State<'_, Arc<AppState>>,
-    #[cfg_attr(target_os = "windows", allow(unused_variables))] app: AppHandle,
+    app: AppHandle,
     raw_url: String,
-    #[cfg_attr(target_os = "windows", allow(unused_variables))] title: Option<String>,
+    title: Option<String>,
 ) -> Result<OpenDeviceResult, String> {
-    if state.quota.lock().unwrap().snapshot().expired {
-        return Err("中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网".into());
+    state
+        .open_device_internal(&app, &raw_url, title.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn account_server_health(
+    state: State<'_, Arc<AppState>>,
+    server_url: String,
+) -> Result<ServerHealth, String> {
+    account::fetch_health(&state.http_client, &server_url).await
+}
+
+#[tauri::command]
+async fn account_get_session(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> Result<PublicAccountSession, String> {
+    let current = state.account_session.lock().unwrap().clone();
+    let Some(mut sess) = current else {
+        return Ok(PublicAccountSession::default());
+    };
+
+    let mut public = PublicAccountSession::from(&sess);
+    if refresh.unwrap_or(false) {
+        if let Ok(info) = account::fetch_me(&state.http_client, &sess).await {
+            sess.username = info.username.clone();
+            sess.display_name = info.display_name.clone();
+            sess.plan = info.plan.clone();
+            sess.is_admin = info.is_admin;
+            sess.headscale_user_id = info.headscale_user_id;
+            let _ = account::save_session(&state.paths.session_file, &sess);
+            *state.account_session.lock().unwrap() = Some(sess.clone());
+            public = PublicAccountSession::from(&sess);
+            public.devices_count = info.devices_count;
+        }
+    }
+    Ok(public)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn account_register(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    server_url: String,
+    username: String,
+    password: String,
+    display_name: Option<String>,
+    invite_code: Option<String>,
+    auto_enroll: Option<bool>,
+) -> Result<AccountAuthActionResult, String> {
+    let base = account::normalize_server_url(&server_url)?;
+    let auth = account::register(
+        &state.http_client,
+        &base,
+        &username,
+        &password,
+        display_name.as_deref().unwrap_or(""),
+        invite_code.as_deref().unwrap_or(""),
+    )
+    .await?;
+
+    let sess = state.persist_auth_session(&base, &auth)?;
+    let mut public = PublicAccountSession::from(&sess);
+    public.devices_count = auth.account.devices_count;
+
+    let mut enrolled = false;
+    let mut enroll_error = None;
+    let mut status = None;
+
+    if auto_enroll.unwrap_or(true) {
+        match account::request_enroll_key(&state.http_client, &sess).await {
+            Ok(ek) => {
+                match state
+                    .enroll_internal(
+                        &app,
+                        EnrollOptions {
+                            login_server: ek.login_server,
+                            auth_key: ek.auth_key,
+                            hostname: String::new(),
+                            exit_node: String::new(),
+                            advertise_exit_node: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(st) => {
+                        enrolled = true;
+                        status = Some(st);
+                    }
+                    Err(err) => {
+                        enroll_error = Some(err);
+                    }
+                }
+            }
+            Err(err) => {
+                enroll_error = Some(err);
+            }
+        }
     }
 
-    let known = state.known_peer_hosts.lock().unwrap().clone();
-    let validated = validate_viewer_url(&raw_url, Some(&known)).map_err(|e| e.to_string())?;
-
-    let seq = state.viewer_counter.fetch_add(1, Ordering::Relaxed) + 1;
-    let label = format!("viewer-{seq}");
-
-    #[cfg(target_os = "windows")]
-    {
-        // On Windows, SyRemote runs elevated (UAC) for TUN networking; opening a second
-        // WebView2 window in an elevated process can freeze blank under UAC/Administrator
-        // Protection. Launching Chrome/Edge in standalone `--app=` mode matches TailRemote's
-        // native viewer window with full hardware video decoding and zero WebView2 deadlock.
-        open_windows_viewer_window(&validated)?;
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let allowed_origin = validated.origin();
-        let win_title = format!(
-            "SyRemote — {}",
-            title
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Remote Desktop")
-        );
-
-        // capabilities/default.json is scoped strictly to ["main"], so viewer-* windows
-        // receive ZERO Tauri IPC permissions, and on_navigation locks navigation to allowed_origin.
-        WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(validated.clone()))
-            .title(win_title)
-            .inner_size(1280.0, 800.0)
-            .min_inner_size(800.0, 600.0)
-            .center()
-            .focused(true)
-            .background_color(tauri::window::Color(9, 9, 11, 255))
-            .disable_drag_drop_handler()
-            .on_navigation(move |target_url| {
-                is_allowed_viewer_navigation(target_url, &allowed_origin)
-            })
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .build()
-            .map_err(|e| format!("无法打开远程窗口: {e}"))?;
-    }
-
-    Ok(OpenDeviceResult {
-        opened: true,
-        url: validated.to_string(),
-        label,
+    Ok(AccountAuthActionResult {
+        session: public,
+        enrolled,
+        enroll_error,
+        status,
     })
+}
+
+#[tauri::command]
+async fn account_login(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    server_url: String,
+    username: String,
+    password: String,
+    auto_enroll: Option<bool>,
+) -> Result<AccountAuthActionResult, String> {
+    let base = account::normalize_server_url(&server_url)?;
+    let auth = account::login(&state.http_client, &base, &username, &password).await?;
+    let sess = state.persist_auth_session(&base, &auth)?;
+    let mut public = PublicAccountSession::from(&sess);
+    public.devices_count = auth.account.devices_count;
+
+    let mut enrolled = false;
+    let mut enroll_error = None;
+    let mut status = None;
+
+    if auto_enroll.unwrap_or(true) {
+        let already_running = state
+            .fetch_status_raw(Duration::from_secs(2))
+            .await
+            .ok()
+            .and_then(|raw| parse_status(&raw).ok())
+            .map(|st| st.backend_state == "Running" && st.self_node.is_some())
+            .unwrap_or(false);
+
+        let owns_current = if already_running {
+            if let Ok((nid, nkey)) = state.local_self_identity().await {
+                account::assist_get_self(&state.http_client, &sess, nid, &nkey)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if owns_current {
+            enrolled = true;
+            status = Some(state.get_status_internal(&app).await);
+        } else {
+            match account::request_enroll_key(&state.http_client, &sess).await {
+                Ok(ek) => {
+                    match state
+                        .enroll_internal(
+                            &app,
+                            EnrollOptions {
+                                login_server: ek.login_server,
+                                auth_key: ek.auth_key,
+                                hostname: String::new(),
+                                exit_node: String::new(),
+                                advertise_exit_node: false,
+                            },
+                        )
+                        .await
+                    {
+                        Ok(st) => {
+                            enrolled = true;
+                            status = Some(st);
+                        }
+                        Err(err) => {
+                            enroll_error = Some(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    enroll_error = Some(err);
+                }
+            }
+        }
+    }
+
+    Ok(AccountAuthActionResult {
+        session: public,
+        enrolled,
+        enroll_error,
+        status,
+    })
+}
+
+#[tauri::command]
+async fn account_logout(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    disconnect_network: Option<bool>,
+) -> Result<StatusResponse, String> {
+    account::clear_session(&state.paths.session_file);
+    *state.account_session.lock().unwrap() = None;
+
+    if disconnect_network.unwrap_or(false) {
+        close_all_viewer_windows(&app);
+        state.stop_serve().await;
+        let _ = state.host.lock().unwrap().stop(false);
+        let _ = state
+            .run_cli(build_logout_args(), Duration::from_secs(15))
+            .await;
+    }
+
+    Ok(state.get_status_internal(&app).await)
+}
+
+#[tauri::command]
+async fn account_auto_enroll(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    hostname: Option<String>,
+) -> Result<StatusResponse, String> {
+    let sess = state.require_session()?;
+    let ek = account::request_enroll_key(&state.http_client, &sess).await?;
+    state
+        .enroll_internal(
+            &app,
+            EnrollOptions {
+                login_server: ek.login_server,
+                auth_key: ek.auth_key,
+                hostname: hostname.unwrap_or_default(),
+                exit_node: String::new(),
+                advertise_exit_node: false,
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+async fn account_list_devices(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AccountDeviceInfo>, String> {
+    let sess = state.require_session()?;
+    account::list_devices(&state.http_client, &sess).await
+}
+
+#[tauri::command]
+async fn account_rename_device(
+    state: State<'_, Arc<AppState>>,
+    node_id: u64,
+    name: String,
+) -> Result<AccountDeviceInfo, String> {
+    let sess = state.require_session()?;
+    account::rename_device(&state.http_client, &sess, node_id, &name).await
+}
+
+#[tauri::command]
+async fn account_delete_device(
+    state: State<'_, Arc<AppState>>,
+    node_id: u64,
+) -> Result<(), String> {
+    let sess = state.require_session()?;
+    account::delete_device(&state.http_client, &sess, node_id).await
+}
+
+#[tauri::command]
+async fn assist_get_self(state: State<'_, Arc<AppState>>) -> Result<AssistSelfResponse, String> {
+    let sess = state.require_session()?;
+    let (node_id, node_key) = state.local_self_identity().await?;
+    account::assist_get_self(&state.http_client, &sess, node_id, &node_key).await
+}
+
+#[tauri::command]
+async fn assist_update_config(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    assist_enabled: Option<bool>,
+    refresh_code: Option<bool>,
+    custom_code: Option<String>,
+) -> Result<AssistSelfResponse, String> {
+    let sess = state.require_session()?;
+    let (node_id, node_key) = state.local_self_identity().await?;
+
+    let resp = account::assist_update_config(
+        &state.http_client,
+        &sess,
+        node_id,
+        &node_key,
+        assist_enabled,
+        refresh_code.unwrap_or(false),
+        custom_code,
+    )
+    .await?;
+
+    if assist_enabled == Some(true) {
+        let host_on = state.config.lock().unwrap().host_enabled;
+        if !host_on {
+            let _ = state.toggle_host_internal(&app, true).await;
+        } else {
+            let _ = state.start_host_attached();
+            state.ensure_serve().await;
+        }
+    }
+
+    Ok(resp)
+}
+
+#[tauri::command]
+async fn assist_connect(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    partner_id: String,
+    code: String,
+) -> Result<AssistConnectActionResult, String> {
+    let sess = state.require_session()?;
+    let (helper_node_id, helper_node_key) = state.local_self_identity().await?;
+
+    let conn: AssistConnectResponse = account::assist_connect(
+        &state.http_client,
+        &sess,
+        helper_node_id,
+        &helper_node_key,
+        &partner_id,
+        &code,
+    )
+    .await?;
+
+    let target_label = if !conn.target.given_name.trim().is_empty() {
+        conn.target.given_name.clone()
+    } else if !conn.target.name.trim().is_empty() {
+        conn.target.name.clone()
+    } else {
+        conn.target.partner_id.clone()
+    };
+
+    let updated_cfg = state.record_recent_partner(&conn.target.partner_id, &target_label);
+
+    let target_dns = conn
+        .target
+        .dns_name
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !target_dns.is_empty() {
+        state
+            .known_peer_hosts
+            .lock()
+            .unwrap()
+            .insert(target_dns.clone());
+    }
+
+    let mut chosen_url: Option<String> = None;
+    let candidate_urls: Vec<String> = if !conn.target.urls.is_empty() {
+        conn.target.urls.clone()
+    } else if !target_dns.is_empty() {
+        vec![
+            format!("https://{target_dns}"),
+            format!("https://{target_dns}:7443"),
+        ]
+    } else {
+        Vec::new()
+    };
+
+    for _ in 0..10 {
+        if let Ok(raw) = state.fetch_status_raw(Duration::from_secs(2)).await {
+            if let Ok(parsed) = parse_status(&raw) {
+                state.update_known_peer_hosts(&parsed);
+                if let Some(peer) = parsed.peers.iter().find(|p| {
+                    p.id == conn.target.node_id.to_string()
+                        || (!target_dns.is_empty()
+                            && p.dns_name
+                                .trim_end_matches('.')
+                                .eq_ignore_ascii_case(&target_dns))
+                }) {
+                    let probe = probe_device(&state.http_client, peer, Duration::from_secs(2)).await;
+                    if probe.reachable {
+                        if let Some(u) = probe.url {
+                            chosen_url = Some(u);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+
+    let final_url = chosen_url
+        .or_else(|| candidate_urls.first().cloned())
+        .ok_or_else(|| "协助通道已建立，但未获取到对方远程桌面地址".to_string())?;
+
+    let opened = state
+        .open_device_internal(&app, &final_url, Some(&format!("协助 · {target_label}")))
+        .await?;
+
+    Ok(AssistConnectActionResult {
+        opened: opened.opened,
+        url: opened.url,
+        grant_id: conn.grant_id,
+        expires_at: conn.expires_at,
+        target: conn.target,
+        config: updated_cfg,
+    })
+}
+
+#[tauri::command]
+async fn assist_revoke_grant(state: State<'_, Arc<AppState>>, grant_id: u64) -> Result<(), String> {
+    let sess = state.require_session()?;
+    account::assist_revoke_grant(&state.http_client, &sess, grant_id).await
+}
+
+#[tauri::command]
+fn assist_remove_recent(
+    state: State<'_, Arc<AppState>>,
+    partner_id: String,
+) -> Result<SyRemoteConfig, String> {
+    let digits: String = partner_id.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut cfg = state.config.lock().unwrap();
+    cfg.recent_partners.retain(|p| p.partner_id != digits);
+    let saved = cfg
+        .save(&state.paths.config_file)
+        .map_err(|e| format!("保存记录失败: {e}"))?;
+    *cfg = saved.clone();
+    Ok(saved)
+}
+
+#[tauri::command]
+fn assist_clear_recent(state: State<'_, Arc<AppState>>) -> Result<SyRemoteConfig, String> {
+    let mut cfg = state.config.lock().unwrap();
+    cfg.recent_partners.clear();
+    let saved = cfg
+        .save(&state.paths.config_file)
+        .map_err(|e| format!("清空记录失败: {e}"))?;
+    *cfg = saved.clone();
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1500,6 +2041,7 @@ pub fn run() {
             let paths = AppPaths::resolve(resource_dir.as_deref(), &fallback_data);
 
             let cfg = SyRemoteConfig::load(&paths.config_file);
+            let account_session = account::load_session(&paths.session_file);
             let quota = RelayQuotaTracker::new(
                 Some(paths.quota_file.clone()),
                 resolve_relay_limit_bytes(),
@@ -1532,6 +2074,7 @@ pub fn run() {
                 paths,
                 http_client,
                 config: Mutex::new(cfg),
+                account_session: Mutex::new(account_session),
                 quota: Mutex::new(quota),
                 host: Mutex::new(host),
                 daemon_child: Mutex::new(None),
@@ -1581,6 +2124,21 @@ pub fn run() {
             parse_enroll,
             check_for_updates,
             install_update,
+            account_server_health,
+            account_get_session,
+            account_register,
+            account_login,
+            account_logout,
+            account_auto_enroll,
+            account_list_devices,
+            account_rename_device,
+            account_delete_device,
+            assist_get_self,
+            assist_update_config,
+            assist_connect,
+            assist_revoke_grant,
+            assist_remove_recent,
+            assist_clear_recent,
         ])
         .run(tauri::generate_context!());
 

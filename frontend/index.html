@@ -21,7 +21,7 @@
           </svg>
         </div>
         <span class="brand-name" data-tauri-drag-region>SyRemote</span>
-        <span class="brand-version mono" id="header-version-chip" data-tauri-drag-region>v0.2.7</span>
+        <span class="brand-version mono" id="header-version-chip" data-tauri-drag-region>v0.3.0</span>
       </div>
 
       <!-- Scrollable TailRemote Device Master List -->
@@ -49,11 +49,35 @@
             <span class="sidebar-item-label">全部设备</span>
             <span class="sidebar-item-meta mono" id="sidebar-all-count">0</span>
           </button>
+
+          <div class="sidebar-nav-divider" aria-hidden="true"></div>
+
+          <button type="button" class="sidebar-item sidebar-assist-btn" id="nav-assist" data-view="assist">
+            <span class="sidebar-item-icon assist-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+            </span>
+            <span class="sidebar-item-label">远程协助</span>
+            <span class="sidebar-assist-badge mono hidden" id="sidebar-assist-badge">0</span>
+          </button>
         </div>
       </div>
 
-      <!-- Pinned Sidebar Footer: Default-OFF Host Toggle + Settings -->
+      <!-- Pinned Sidebar Footer: Account Pill + Default-OFF Host Toggle + Settings -->
       <div class="sidebar-footer">
+        <button type="button" class="sidebar-account-pill" id="sidebar-account-btn" title="账号登录 / 注册与设备隔离">
+          <span class="account-avatar" id="sidebar-account-avatar" aria-hidden="true">?</span>
+          <span class="account-pill-copy">
+            <span class="account-pill-name" id="sidebar-account-name">登录 / 注册账号</span>
+            <span class="account-pill-sub" id="sidebar-account-sub">多用户独立分组</span>
+          </span>
+          <span class="account-plan-badge hidden" id="sidebar-account-plan">Pro</span>
+        </button>
+
         <label class="sidebar-host-row" title="默认关闭以保护本机安全；开启需弹窗确认">
           <span class="sidebar-host-left">
             <span class="host-dot" id="sidebar-host-dot"></span>
@@ -281,15 +305,152 @@
           </div>
         </section>
 
+        <!-- VIEW D: UU-Style Cross-User Remote Assistance (9-Digit Partner ID + Verification Code) -->
+        <section id="view-assist" class="view-panel" aria-label="远程协助" hidden>
+          <!-- Shown when user has not signed in to a SyRemote multi-user account yet -->
+          <div id="assist-login-gate" class="assist-gate-card">
+            <div class="assist-gate-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+            </div>
+            <h2>跨账号远程协助</h2>
+            <p>登录后每台设备自动拥有独立的 9 位伙伴 ID 与 6 位设备验证码。不同账号之间默认完全隔离，仅在验证码校验通过后临时打通单台设备点对点连接。</p>
+            <button type="button" id="btn-assist-go-login" class="btn btn-primary btn-sm">登录 / 注册账号</button>
+          </div>
+
+          <div id="assist-workspace" class="assist-stack" hidden>
+            <!-- Card 1: 本设备 (Partner ID + 6-digit Code + Allow Assist Toggle) -->
+            <article class="assist-card">
+              <div class="assist-card-head">
+                <h2>本设备</h2>
+                <label class="assist-toggle-label">
+                  <span>允许他人远程协助</span>
+                  <input type="checkbox" id="toggle-assist-enabled" class="sr-switch-input" />
+                  <span class="sr-switch-track" aria-hidden="true"><span class="sr-switch-thumb"></span></span>
+                </label>
+              </div>
+
+              <div class="assist-self-grid">
+                <div class="assist-field">
+                  <span class="assist-field-label">设备伙伴 ID</span>
+                  <div class="assist-partner-value mono" id="assist-partner-id">--- --- ---</div>
+                </div>
+
+                <div class="assist-field">
+                  <span class="assist-field-label" id="assist-code-label">设备验证码</span>
+                  <div class="assist-code-row">
+                    <span class="assist-code-value mono" id="assist-code-value">••••••</span>
+                    <button type="button" id="btn-assist-eye" class="assist-mini-icon-btn" title="显示 / 隐藏验证码" aria-label="显示或隐藏验证码">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                    <button type="button" id="btn-assist-refresh" class="assist-mini-icon-btn" title="刷新 6 位随机验证码" aria-label="刷新随机验证码">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
+                    </button>
+                    <button type="button" id="btn-assist-custom" class="assist-mini-icon-btn" title="设置自定义固定验证码" aria-label="设置自定义验证码">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="assist-share-col">
+                  <button type="button" id="btn-assist-copy-share" class="btn btn-secondary btn-sm assist-share-btn">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>复制并分享</span>
+                  </button>
+                </div>
+              </div>
+              <p class="assist-status-note" id="assist-self-hint">开启“允许他人远程协助”后，对方凭伙伴 ID 和验证码可临时连接本机（默认 2 小时自动失效，可随时一键断开）。</p>
+            </article>
+
+            <!-- Card 2: 远程协助他人 -->
+            <article class="assist-card">
+              <div class="assist-card-head">
+                <h2>远程协助他人</h2>
+              </div>
+
+              <div class="assist-connect-row">
+                <input
+                  id="input-assist-partner-id"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="13"
+                  autocomplete="off"
+                  placeholder="请输入 9 位伙伴 ID（如 495 836 426）"
+                  aria-label="伙伴 ID"
+                />
+                <button type="button" id="btn-assist-connect" class="btn btn-primary assist-connect-btn">连接</button>
+              </div>
+
+              <div id="assist-recent-block" class="assist-recent-block" hidden>
+                <div class="assist-recent-head">
+                  <span>最近连接</span>
+                  <button type="button" id="btn-assist-clear-recent" class="text-action-btn">清除记录</button>
+                </div>
+                <div id="assist-recent-list" class="assist-recent-chips"></div>
+              </div>
+            </article>
+
+            <!-- Card 3: Active Temporary Cross-User Grants -->
+            <article id="assist-grants-card" class="assist-card" hidden>
+              <div class="assist-card-head">
+                <h2>当前协助连接</h2>
+                <span class="pill-badge badge-success" id="assist-grants-count">0 个活跃</span>
+              </div>
+              <div id="assist-grants-list" class="assist-grants-list"></div>
+            </article>
+          </div>
+        </section>
+
         <!-- VIEW C: Compact Unified Settings View -->
         <section id="view-settings" class="view-panel" aria-label="设置" hidden>
           <div class="settings-stack">
+            <!-- Card 0: Multi-User Account & Device Isolation -->
+            <article class="settings-card">
+              <div class="settings-card-head">
+                <div>
+                  <h2>SyRemote 账号与分组隔离</h2>
+                  <p class="settings-desc">每个账号拥有独立 Headscale 分组与设备管理权限，跨账号默认完全隔离。</p>
+                </div>
+                <span class="pill-badge" id="settings-account-badge">未登录</span>
+              </div>
+              <div class="settings-card-body">
+                <div id="settings-account-logged-out" class="action-row">
+                  <button type="button" id="btn-settings-open-login" class="btn btn-primary btn-sm">登录账号</button>
+                  <button type="button" id="btn-settings-open-register" class="btn btn-secondary btn-sm">注册新账号</button>
+                </div>
+                <div id="settings-account-logged-in" class="account-summary-box" hidden>
+                  <dl class="kv-list">
+                    <div class="kv-row">
+                      <dt>当前账号</dt>
+                      <dd id="settings-account-user" class="strong">-</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>所属方案</dt>
+                      <dd id="settings-account-plan">免费版</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>账号下设备</dt>
+                      <dd id="settings-account-devcount" class="mono">0 台</dd>
+                    </div>
+                  </dl>
+                  <div class="action-row">
+                    <button type="button" id="btn-account-auto-enroll" class="btn btn-primary btn-sm">一键入网 / 同步本机</button>
+                    <button type="button" id="btn-account-logout" class="btn btn-danger-subtle btn-sm">退出登录</button>
+                  </div>
+                </div>
+              </div>
+            </article>
+
             <!-- Card 1: Local Host Access (Default OFF + Confirmation) -->
             <article class="settings-card">
               <div class="settings-card-head">
                 <div>
                   <h2>本机远程被控权限</h2>
-                  <p class="settings-desc">默认关闭以保护本机安全；开启前需弹窗确认，仅限同网授权设备控制。</p>
+                  <p class="settings-desc">默认关闭以保护本机安全；开启前需弹窗确认，仅限同账号或已授权协助设备控制。</p>
                 </div>
                 <span class="pill-badge" id="settings-host-badge">已关闭</span>
               </div>
@@ -305,12 +466,12 @@
               </div>
             </article>
 
-            <!-- Card 2: Network Enrollment -->
+            <!-- Card 2: Advanced Manual / One-Time Key Enrollment -->
             <article class="settings-card">
               <div class="settings-card-head">
                 <div>
-                  <h2>加入网络 / 切换节点</h2>
-                  <p class="settings-desc">直接粘贴电报机器人或微信龙虾下发的一次性邀请链接。</p>
+                  <h2>高级：一次性邀请链接 / 手动入网</h2>
+                  <p class="settings-desc">可选兼容模式：粘贴电报机器人或管理员下发的一次性预授权 Key。</p>
                 </div>
                 <span class="pill-badge" id="my-backend-badge">未连接</span>
               </div>
@@ -409,7 +570,7 @@
                 <dl class="kv-list">
                   <div class="kv-row">
                     <dt>当前版本</dt>
-                    <dd class="mono" id="app-version-val">v0.2.7</dd>
+                    <dd class="mono" id="app-version-val">v0.3.0</dd>
                   </div>
                   <div class="kv-row">
                     <dt>更新状态</dt>
@@ -429,7 +590,7 @@
     </div>
   </div>
 
-  <!-- Device Details Native Modal Dialog (Clean, User-Friendly — No Raw IP/Domain Noise) -->
+  <!-- Device Details Native Modal Dialog (Includes Account Device Rename & Remove) -->
   <dialog id="device-detail-dialog" class="modal-dialog" closedby="any" aria-labelledby="detail-title">
     <div class="modal-head">
       <div class="modal-title-group">
@@ -465,9 +626,139 @@
       </div>
     </dl>
 
+    <div class="modal-actions modal-actions-split">
+      <div class="modal-actions-left">
+        <button type="button" id="detail-rename-btn" class="btn btn-secondary btn-sm hidden">重命名</button>
+        <button type="button" id="detail-delete-btn" class="btn btn-danger-subtle btn-sm hidden">移除设备</button>
+      </div>
+      <div class="modal-actions-right">
+        <button type="button" id="detail-exit-btn" class="btn btn-secondary btn-sm hidden">设为出口节点</button>
+        <button type="button" id="detail-connect-btn" class="btn btn-primary btn-sm hidden">进入远程桌面</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- UU-Style Verification Code Modal Dialog ("输入设备验证码") -->
+  <dialog id="assist-code-dialog" class="modal-dialog modal-compact" closedby="any" aria-labelledby="assist-code-title">
+    <div class="modal-head">
+      <h1 id="assist-code-title" class="modal-title">输入设备验证码</h1>
+      <button type="button" id="assist-code-close-btn" class="modal-close-btn" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <p class="modal-body-text" id="assist-code-dialog-sub">正在对 --- --- --- 发起远程协助</p>
+
+    <div class="form-group">
+      <div class="input-with-action">
+        <input
+          id="input-assist-verify-code"
+          type="password"
+          autocomplete="off"
+          maxlength="32"
+          placeholder="请输入对方 6 位验证码或自定义密码"
+          aria-label="设备验证码"
+        />
+        <button type="button" id="btn-assist-verify-eye" class="input-icon-btn" title="显示 / 隐藏验证码" aria-label="显示或隐藏验证码">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <div id="assist-code-error" class="inline-error-text" hidden>验证码错误，请重新输入</div>
+    </div>
+
     <div class="modal-actions">
-      <button type="button" id="detail-exit-btn" class="btn btn-secondary btn-sm hidden">设为出口节点</button>
-      <button type="button" id="detail-connect-btn" class="btn btn-primary btn-sm hidden">进入远程桌面</button>
+      <button type="button" id="assist-code-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+      <button type="button" id="assist-code-submit-btn" class="btn btn-primary btn-sm">连接</button>
+    </div>
+  </dialog>
+
+  <!-- Custom Fixed Assist Code Modal -->
+  <dialog id="assist-custom-code-dialog" class="modal-dialog modal-compact" closedby="any" aria-labelledby="assist-custom-title">
+    <div class="modal-head">
+      <h1 id="assist-custom-title" class="modal-title">设置自定义设备验证码</h1>
+      <button type="button" id="assist-custom-close-btn" class="modal-close-btn" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="modal-body-text">设置 6-16 位固定密码（便于熟人长期协助），或留空恢复 6 位随机验证码。</p>
+    <div class="form-group">
+      <input id="input-assist-custom-code" type="text" maxlength="16" autocomplete="off" placeholder="输入 6-16 位自定义验证码" aria-label="自定义验证码" />
+      <div id="assist-custom-error" class="inline-error-text" hidden></div>
+    </div>
+    <div class="modal-actions modal-actions-split">
+      <button type="button" id="btn-assist-restore-random" class="btn btn-secondary btn-sm">恢复随机 6 位</button>
+      <div class="modal-actions-right">
+        <button type="button" id="assist-custom-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+        <button type="button" id="assist-custom-save-btn" class="btn btn-primary btn-sm">保存</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Account Login / Register Modal Dialog -->
+  <dialog id="account-auth-dialog" class="modal-dialog modal-auth" closedby="any" aria-labelledby="account-auth-title">
+    <div class="modal-head">
+      <h1 id="account-auth-title" class="modal-title">SyRemote 账号</h1>
+      <button type="button" id="account-auth-close-btn" class="modal-close-btn" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div class="segmented-control auth-tabs" role="tablist" aria-label="登录或注册">
+      <button type="button" class="seg-btn active" id="auth-tab-login" role="tab" aria-selected="true">登录</button>
+      <button type="button" class="seg-btn" id="auth-tab-register" role="tab" aria-selected="false">注册新账号</button>
+    </div>
+
+    <div class="auth-form-stack">
+      <div class="form-group">
+        <label for="auth-server-input">控制服务器地址</label>
+        <input id="auth-server-input" type="url" placeholder="https://hs.201807.xyz" />
+      </div>
+
+      <div class="form-group">
+        <label for="auth-username-input">用户名</label>
+        <input id="auth-username-input" type="text" autocomplete="username" placeholder="3-32 位小写字母、数字或下划线" />
+      </div>
+
+      <div class="form-group">
+        <label for="auth-password-input">密码</label>
+        <input id="auth-password-input" type="password" autocomplete="current-password" placeholder="至少 6 位密码" />
+      </div>
+
+      <div class="form-group" id="auth-displayname-group" hidden>
+        <label for="auth-displayname-input">显示名称（可选）</label>
+        <input id="auth-displayname-input" type="text" placeholder="例如：小陈的电脑组" />
+      </div>
+
+      <div class="form-group" id="auth-invite-group" hidden>
+        <label for="auth-invite-input" id="auth-invite-label">邀请码（可选）</label>
+        <input id="auth-invite-input" type="text" autocomplete="off" placeholder="如服务器开启邀请制，请输入 SYR-XXXX-XXXX" />
+      </div>
+
+      <div id="auth-error-msg" class="inline-error-text" hidden></div>
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" id="account-auth-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+      <button type="button" id="account-auth-submit-btn" class="btn btn-primary btn-sm">登录并自动入网</button>
+    </div>
+  </dialog>
+
+  <!-- Rename Device Modal Dialog -->
+  <dialog id="rename-device-dialog" class="modal-dialog modal-compact" closedby="any" aria-labelledby="rename-device-title">
+    <div class="modal-head">
+      <h1 id="rename-device-title" class="modal-title">重命名设备</h1>
+      <button type="button" id="rename-device-close-btn" class="modal-close-btn" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="modal-body-text">仅支持小写字母、数字与连字符（DNS 主机名格式）。</p>
+    <div class="form-group">
+      <input id="input-rename-device" type="text" maxlength="63" autocomplete="off" placeholder="例如：office-pc" aria-label="新设备名" />
+      <div id="rename-device-error" class="inline-error-text" hidden></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="rename-device-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+      <button type="button" id="rename-device-save-btn" class="btn btn-primary btn-sm">保存名称</button>
     </div>
   </dialog>
 

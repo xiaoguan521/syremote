@@ -20,6 +20,8 @@ pub enum TailscaleError {
 #[serde(rename_all = "camelCase")]
 pub struct NodeInfo {
     pub id: String,
+    #[serde(default)]
+    pub public_key: String,
     pub host_name: String,
     pub dns_name: String,
     pub os: String,
@@ -118,6 +120,8 @@ struct RawStatus {
 struct RawNode {
     #[serde(rename = "ID", default)]
     id: String,
+    #[serde(rename = "PublicKey", default)]
+    public_key: String,
     #[serde(default)]
     host_name: String,
     #[serde(rename = "DNSName", default)]
@@ -176,6 +180,7 @@ impl From<RawNode> for NodeInfo {
 
         Self {
             id: raw.id,
+            public_key: raw.public_key,
             host_name,
             dns_name,
             os: raw.os,
