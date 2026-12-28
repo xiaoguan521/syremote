@@ -280,9 +280,15 @@ function createDeviceCard(device) {
   const top = document.createElement('div');
   top.className = 'screen-top';
 
+  const activeSessions = Number(device.probe && device.probe.activeSessions) || 0;
   const stTag = document.createElement('span');
-  stTag.className = `tag ${device.online ? 'tag-online' : 'tag-offline'}`;
-  stTag.textContent = device.online ? '在线' : '离线';
+  if (activeSessions > 0) {
+    stTag.className = 'tag tag-direct';
+    stTag.textContent = `被控中 · ${activeSessions}`;
+  } else {
+    stTag.className = `tag ${device.online ? 'tag-online' : 'tag-offline'}`;
+    stTag.textContent = device.online ? '在线' : '离线';
+  }
   top.appendChild(stTag);
 
   if (device.online && platform === 'android') {

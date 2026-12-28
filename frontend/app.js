@@ -56,10 +56,97 @@ const state = {
   offlineGroupOpen: false,
   detailDevice: null,
   confirmOpen: false,
+  openedDeviceIds: new Set(),
 };
 
 function isDeviceControllable(device) {
   return Boolean(device && device.online && device.probe && device.probe.reachable && device.probe.url);
+}
+
+function createSessionMiniSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '11');
+  svg.setAttribute('height', '11');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2.1');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const rect = document.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '3');
+  rect.setAttribute('y', '4');
+  rect.setAttribute('width', '18');
+  rect.setAttribute('height', '12');
+  rect.setAttribute('rx', '2');
+  svg.appendChild(rect);
+
+  for (const d of ['M8 20h8', 'M12 16v4']) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function getDeviceSessionInfo(device) {
+  const count = Number(device && device.probe && device.probe.activeSessions) || 0;
+  if (count <= 0) {
+    return { count: 0, isSelfControlling: false, controllerNames: [], bannerText: '', stageTitle: '', stageSub: '', ctaLabel: '进入桌面' };
+  }
+
+  const selfNode = state.status && state.status.selfNode;
+  const selfId = selfNode ? selfNode.id : '';
+  const peerIds = Array.isArray(device.probe && device.probe.controllerPeerIds)
+    ? device.probe.controllerPeerIds
+    : [];
+
+  let isSelfControlling = false;
+  const controllerNames = [];
+  if (peerIds.length > 0) {
+    for (const pid of peerIds) {
+      if (selfId && pid === selfId) {
+        isSelfControlling = true;
+      } else {
+        const matched = state.devices.find((d) => d.id === pid);
+        controllerNames.push((matched && matched.hostName) || '其他设备');
+      }
+    }
+  } else if (device && device.id && state.openedDeviceIds.has(device.id)) {
+    isSelfControlling = true;
+  }
+
+  let bannerText;
+  let stageTitle;
+  let stageSub;
+  let ctaLabel;
+
+  if (isSelfControlling && controllerNames.length === 0 && count === 1) {
+    bannerText = '本机正在控制此电脑';
+    stageTitle = '已建立远程连接';
+    stageSub = '本机正在远程控制此电脑';
+    ctaLabel = '显示远控窗口';
+  } else if (controllerNames.length > 0) {
+    const who = controllerNames.length === 1
+      ? controllerNames[0]
+      : `${controllerNames.slice(0, 2).join('、')} 等 ${count} 台设备`;
+    bannerText = `${who} 正在控制此电脑`;
+    stageTitle = '其他设备正在远程控制';
+    stageSub = `${who} 正在使用此电脑 · 共 ${count} 路连接`;
+    ctaLabel = '进入桌面';
+  } else {
+    bannerText = count === 1
+      ? '其他设备正在远程控制此电脑'
+      : `当前有 ${count} 台设备正在远程控制此电脑`;
+    stageTitle = '其他设备正在远程控制';
+    stageSub = `当前共 ${count} 路远控连接 · 可直接进入协助或接管`;
+    ctaLabel = '进入桌面';
+  }
+
+  return { count, isSelfControlling, controllerNames, bannerText, stageTitle, stageSub, ctaLabel };
 }
 
 // --- Theme Management (UU Porcelain Light Default + Obsidian Dark Toggle) ---
@@ -452,11 +539,25 @@ async function connectToDevice(device) {
     showToast(device && device.online ? '该设备未开启远程被控或受权限限制' : '设备当前离线');
     return;
   }
+
+  const sess = getDeviceSessionInfo(device);
+  if (sess.count > 0 && !sess.isSelfControlling) {
+    const ok = await confirmAction({
+      title: '该设备当前正在被远程控制',
+      message: `${sess.bannerText}（当前 ${sess.count} 路远控连接）。继续进入可能会与当前控制端共享画面或接管控制，是否继续？`,
+      confirmLabel: '仍要进入桌面',
+      cancelLabel: '暂不连接',
+      danger: false,
+    });
+    if (!ok) return;
+  }
+
   try {
     await invoke('open_device', {
       rawUrl: device.probe.url,
       title: device.hostName || '远程桌面',
     });
+    if (device.id) state.openedDeviceIds.add(device.id);
     showToast(`正在连接到 ${device.hostName || '远程桌面'}...`);
   } catch (err) {
     showToast(`无法打开远程窗口: ${err}`);
@@ -576,10 +677,17 @@ function renderSidebarDevices() {
     state.selectedDeviceId = controllable[0].id;
   }
 
+  // Prune local opened markers once a device has no active sessions anymore.
+  for (const d of state.devices) {
+    const cnt = Number(d && d.probe && d.probe.activeSessions) || 0;
+    if (cnt === 0 && d.id) state.openedDeviceIds.delete(d.id);
+  }
+
   const items = controllable.map((d) => {
     const osKind = detectOsKind(d.os);
     const name = d.hostName || '未命名设备';
     const isSel = state.view === 'spotlight' && state.selectedDeviceId === d.id;
+    const sess = getDeviceSessionInfo(d);
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -587,7 +695,9 @@ function renderSidebarDevices() {
     btn.dataset.deviceId = d.id;
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
-    btn.title = `${name} · ${formatOsLabel(d.os)}`;
+    btn.title = sess.count > 0
+      ? `${name} · ${sess.bannerText}`
+      : `${name} · ${formatOsLabel(d.os)}`;
 
     const dot = document.createElement('span');
     dot.className = 'dev-online-dot';
@@ -601,6 +711,17 @@ function renderSidebarDevices() {
     label.textContent = name;
 
     btn.append(dot, badge, label);
+
+    if (sess.count > 0) {
+      const sessPill = document.createElement('span');
+      sessPill.className = 'sidebar-session-badge mono';
+      sessPill.title = sess.bannerText;
+      const cntSpan = document.createElement('span');
+      cntSpan.textContent = String(sess.count);
+      sessPill.append(createSessionMiniSvg(), cntSpan);
+      btn.appendChild(sessPill);
+    }
+
     btn.addEventListener('click', () => selectDevice(d.id));
     return btn;
   });
@@ -625,6 +746,7 @@ function renderSpotlight() {
   state.selectedDeviceId = device.id;
   const osKind = detectOsKind(device.os);
   const name = device.hostName || '未命名设备';
+  const sess = getDeviceSessionInfo(device);
 
   $('spotlight-name').textContent = name;
   $('spotlight-os-pill').textContent = formatOsLabel(device.os);
@@ -635,9 +757,29 @@ function renderSpotlight() {
   routeBadge.className = `route-badge${device.isDirect ? '' : ' relay'}`;
   routeBadge.textContent = device.isDirect ? 'P2P 直连 · 免流量' : formatRouteLabel(device, false);
 
-  $('spotlight-footer-note').textContent = device.isDirect
-    ? '点按上方画面即刻连接 · 当前 P2P 直连免计中转额度'
-    : '点按上方画面即刻连接 · 当前走中转通道，计入 200 MB 额度';
+  // UU-Style Active Remote Session Banner & Stage Overlay
+  const banner = $('spotlight-session-banner');
+  const stage = $('spotlight-stage');
+  const enterCta = $('spotlight-enter-cta');
+  const activeOverlay = $('spotlight-active-overlay');
+  const isActive = sess.count > 0;
+
+  banner.hidden = !isActive;
+  stage.classList.toggle('is-controlled', isActive);
+  enterCta.hidden = isActive;
+  activeOverlay.hidden = !isActive;
+
+  if (isActive) {
+    $('spotlight-session-desc').textContent = sess.bannerText;
+    $('spotlight-active-title').textContent = sess.stageTitle;
+    $('spotlight-active-sub').textContent = sess.stageSub;
+    $('spotlight-active-cta').textContent = sess.ctaLabel;
+    $('spotlight-footer-note').textContent = `${sess.bannerText} · 可随时刷新或进入协作`;
+  } else {
+    $('spotlight-footer-note').textContent = device.isDirect
+      ? '点按上方画面即刻连接 · 当前 P2P 直连免计中转额度'
+      : '点按上方画面即刻连接 · 当前走中转通道，计入 200 MB 额度';
+  }
 
   $('spotlight-scene').replaceChildren(createHeroSceneSvg(osKind));
 }
@@ -647,6 +789,7 @@ function createCompactCard(device, currentExitNode) {
   const reachable = isDeviceControllable(device);
   const osKind = detectOsKind(device.os);
   const displayName = device.hostName || '未命名设备';
+  const sess = getDeviceSessionInfo(device);
 
   const card = document.createElement('article');
   card.className = `device-card${device.online ? '' : ' is-offline'}${reachable ? ' is-controllable' : ''}`;
@@ -666,12 +809,19 @@ function createCompactCard(device, currentExitNode) {
   top.className = 'card-stage-top';
 
   const stPill = document.createElement('span');
-  stPill.className = 'glass-pill';
-  const dot = document.createElement('span');
-  dot.className = `glass-dot${device.online ? '' : ' offline'}`;
-  const stText = document.createElement('span');
-  stText.textContent = device.online ? (reachable ? '可远控' : '在线') : '离线';
-  stPill.append(dot, stText);
+  if (sess.count > 0) {
+    stPill.className = 'glass-pill controlled';
+    const stText = document.createElement('span');
+    stText.textContent = `被控中 · ${sess.count}`;
+    stPill.append(createSessionMiniSvg(), stText);
+  } else {
+    stPill.className = 'glass-pill';
+    const dot = document.createElement('span');
+    dot.className = `glass-dot${device.online ? '' : ' offline'}`;
+    const stText = document.createElement('span');
+    stText.textContent = device.online ? (reachable ? '可远控' : '在线') : '离线';
+    stPill.append(dot, stText);
+  }
   top.appendChild(stPill);
 
   if (device.online) {
@@ -695,7 +845,9 @@ function createCompactCard(device, currentExitNode) {
   titleEl.title = displayName;
   const subEl = document.createElement('div');
   subEl.className = 'device-submeta';
-  subEl.textContent = `${formatOsLabel(device.os)} · ${reachable ? '远控就绪' : (device.online ? '仅组网' : '离线')}`;
+  subEl.textContent = sess.count > 0
+    ? `${formatOsLabel(device.os)} · ${sess.bannerText}`
+    : `${formatOsLabel(device.os)} · ${reachable ? '远控就绪' : (device.online ? '仅组网' : '离线')}`;
   meta.append(titleEl, subEl);
 
   const actions = document.createElement('div');
@@ -1168,6 +1320,10 @@ function setupEvents() {
   $('dock-refresh-btn').addEventListener('click', () => {
     refresh(true);
     showToast('正在重新检测设备通道...');
+  });
+  $('spotlight-session-refresh-btn').addEventListener('click', () => {
+    refresh(true);
+    showToast('正在刷新远程连接状态...');
   });
 
   const openSelectedDetail = () => {

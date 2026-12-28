@@ -73,13 +73,17 @@ pub struct ParsedEnroll {
     pub hostname: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
     pub reachable: bool,
     pub url: Option<String>,
     pub status: u16,
     pub info: Option<Value>,
+    #[serde(default)]
+    pub active_sessions: usize,
+    #[serde(default)]
+    pub controller_peer_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -517,7 +521,48 @@ fn is_tailremote_device_response(status: u16, info: Option<&Value>) -> bool {
     (200..300).contains(&status) && info.is_some_and(Value::is_object)
 }
 
-/// Probes a peer's `/api/device` endpoint on 443 first, then 7443.
+/// Parses active remote desktop session count and peer IDs from TailRemote's `/api/status`.
+pub fn parse_tailremote_session_summary(val: &Value) -> (usize, Vec<String>) {
+    let mut session_count = 0usize;
+    let mut peer_ids = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(sessions) = val.get("sessions").and_then(Value::as_array) {
+        for sess in sessions {
+            let state = sess
+                .get("connectionState")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(state.as_str(), "closed" | "failed") {
+                continue;
+            }
+            session_count += 1;
+            if let Some(pid) = sess.get("peerId").and_then(Value::as_str) {
+                let trimmed = pid.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    peer_ids.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    let connections = val
+        .get("connections")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+
+    let active = if session_count > 0 {
+        session_count
+    } else {
+        connections
+    };
+    (active, peer_ids)
+}
+
+/// Probes a peer's `/api/device` endpoint on 443 first, then 7443, and enriches with `/api/status`
+/// active session counts so non-controller peers can display live UU-style "被控中" indicators.
 pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Duration) -> ProbeResult {
     let urls = device_urls(node);
     for base in &urls {
@@ -527,11 +572,27 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
             if resp.status().is_success() || status == 401 {
                 let info = resp.json::<Value>().await.ok();
                 if is_tailremote_device_response(status, info.as_ref()) {
+                    let mut active_sessions = 0;
+                    let mut controller_peer_ids = Vec::new();
+                    if status != 401 {
+                        let status_url = format!("{base}/api/status");
+                        if let Ok(st_resp) = client.get(&status_url).timeout(timeout).send().await {
+                            if st_resp.status().is_success() {
+                                if let Ok(st_val) = st_resp.json::<Value>().await {
+                                    let (cnt, pids) = parse_tailremote_session_summary(&st_val);
+                                    active_sessions = cnt;
+                                    controller_peer_ids = pids;
+                                }
+                            }
+                        }
+                    }
                     return ProbeResult {
                         reachable: true,
                         url: Some(base.clone()),
                         status,
                         info,
+                        active_sessions,
+                        controller_peer_ids,
                     };
                 }
             }
@@ -542,6 +603,8 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
         url: urls.into_iter().next(),
         status: 0,
         info: None,
+        active_sessions: 0,
+        controller_peer_ids: Vec::new(),
     }
 }
 
@@ -654,5 +717,33 @@ mod tests {
         assert!(!is_tailremote_device_response(200, None));
         assert!(!is_tailremote_device_response(200, Some(&serde_json::json!("not-an-object"))));
         assert!(!is_tailremote_device_response(404, Some(&serde_json::json!({"error": "not found"}))));
+    }
+
+    #[test]
+    fn parses_active_session_summary_from_tailremote_status() {
+        let win = serde_json::json!({
+            "connections": 2,
+            "sessions": [
+                { "id": "s1", "connectionState": "connected", "peerId": "node-1" },
+                { "id": "s2", "connectionState": "closed", "peerId": "node-old" },
+                { "id": "s3", "connectionState": "connecting", "peerId": "node-2" }
+            ]
+        });
+        let (cnt, pids) = parse_tailremote_session_summary(&win);
+        assert_eq!(cnt, 2);
+        assert_eq!(pids, vec!["node-1".to_string(), "node-2".to_string()]);
+
+        let mac = serde_json::json!({
+            "connections": 1,
+            "sessions": [{ "id": "s9", "connectionState": "connected" }]
+        });
+        let (cnt2, pids2) = parse_tailremote_session_summary(&mac);
+        assert_eq!(cnt2, 1);
+        assert!(pids2.is_empty());
+
+        let idle = serde_json::json!({ "connections": 0, "sessions": [] });
+        let (cnt3, pids3) = parse_tailremote_session_summary(&idle);
+        assert_eq!(cnt3, 0);
+        assert!(pids3.is_empty());
     }
 }

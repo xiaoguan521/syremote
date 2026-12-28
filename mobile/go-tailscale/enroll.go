@@ -248,10 +248,12 @@ func (t *relayQuotaTracker) snapshotLocked() RelayQuotaSnapshot {
 
 // ProbeResultDTO holds TailRemote host reachability probe status.
 type ProbeResultDTO struct {
-	Reachable bool            `json:"reachable"`
-	URL       string          `json:"url,omitempty"`
-	Status    int             `json:"status"`
-	Info      json.RawMessage `json:"info,omitempty"`
+	Reachable         bool            `json:"reachable"`
+	URL               string          `json:"url,omitempty"`
+	Status            int             `json:"status"`
+	Info              json.RawMessage `json:"info,omitempty"`
+	ActiveSessions    int             `json:"activeSessions,omitempty"`
+	ControllerPeerIDs []string        `json:"controllerPeerIds,omitempty"`
 }
 
 func candidateDeviceURLs(dnsName string) []string {
@@ -288,6 +290,54 @@ func validateViewerURL(raw string) error {
 	return nil
 }
 
+type tailremoteStatusSummary struct {
+	Connections int `json:"connections"`
+	Sessions    []struct {
+		ConnectionState string `json:"connectionState"`
+		PeerID          string `json:"peerId"`
+	} `json:"sessions"`
+}
+
+func fetchActiveSessions(ctx context.Context, client *http.Client, base string) (int, []string) {
+	statusURL := strings.TrimRight(base, "/") + "/api/status"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
+	if err != nil {
+		return 0, nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, nil
+	}
+	var st tailremoteStatusSummary
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return 0, nil
+	}
+	active := 0
+	seen := make(map[string]struct{})
+	var peerIDs []string
+	for _, s := range st.Sessions {
+		state := strings.ToLower(strings.TrimSpace(s.ConnectionState))
+		if state == "closed" || state == "failed" {
+			continue
+		}
+		active++
+		if pid := strings.TrimSpace(s.PeerID); pid != "" {
+			if _, ok := seen[pid]; !ok {
+				seen[pid] = struct{}{}
+				peerIDs = append(peerIDs, pid)
+			}
+		}
+	}
+	if active == 0 && st.Connections > 0 {
+		active = st.Connections
+	}
+	return active, peerIDs
+}
+
 func probeDeviceURLs(ctx context.Context, client *http.Client, dnsName string) ProbeResultDTO {
 	urls := candidateDeviceURLs(dnsName)
 	for _, base := range urls {
@@ -314,11 +364,14 @@ func probeDeviceURLs(ctx context.Context, client *http.Client, dnsName string) P
 			decErr := json.NewDecoder(resp.Body).Decode(&raw)
 			_ = resp.Body.Close()
 			if decErr == nil && json.Unmarshal(raw, &obj) == nil && obj != nil {
+				active, peerIDs := fetchActiveSessions(ctx, client, base)
 				return ProbeResultDTO{
-					Reachable: true,
-					URL:       base,
-					Status:    resp.StatusCode,
-					Info:      raw,
+					Reachable:         true,
+					URL:               base,
+					Status:            resp.StatusCode,
+					Info:              raw,
+					ActiveSessions:    active,
+					ControllerPeerIDs: peerIDs,
 				}
 			}
 			continue

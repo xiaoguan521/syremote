@@ -958,12 +958,7 @@ async fn list_devices(
             let probe = if peer.online {
                 probe_device(&client, &peer, Duration::from_secs(2)).await
             } else {
-                ProbeResult {
-                    reachable: false,
-                    url: None,
-                    status: 0,
-                    info: None,
-                }
+                ProbeResult::default()
             };
             DeviceEntry { node: peer, probe }
         }
