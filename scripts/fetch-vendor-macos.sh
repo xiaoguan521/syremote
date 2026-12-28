@@ -22,20 +22,42 @@ export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 export GOOS=darwin
 export GOARCH=arm64
 
+if [[ "$(uname -m)" != "arm64" ]]; then
+  export CGO_ENABLED=1
+  export CC="clang -arch arm64"
+  export CXX="clang++ -arch arm64"
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
 if [[ ! -x "${TS_DEST}/tailscaled" || ! -x "${TS_DEST}/tailscale" ]]; then
-  GOBIN="$TS_DEST" go install -trimpath -ldflags="-s -w" \
+  TMP_GOPATH="${TMP_DIR}/gopath"
+  mkdir -p "$TMP_GOPATH"
+  GOPATH="$TMP_GOPATH" GOBIN="" go install -trimpath -ldflags="-s -w" \
     "tailscale.com/cmd/tailscaled@${TAILSCALE_VERSION}" \
     "tailscale.com/cmd/tailscale@${TAILSCALE_VERSION}"
+
+  if [[ -x "${TMP_GOPATH}/bin/darwin_arm64/tailscaled" ]]; then
+    BIN_SRC="${TMP_GOPATH}/bin/darwin_arm64"
+  else
+    BIN_SRC="${TMP_GOPATH}/bin"
+  fi
+
+  cp -f "${BIN_SRC}/tailscaled" "${TS_DEST}/tailscaled"
+  cp -f "${BIN_SRC}/tailscale" "${TS_DEST}/tailscale"
   chmod +x "${TS_DEST}/tailscaled" "${TS_DEST}/tailscale"
 fi
 
 echo "Verified tailscale binaries:"
 ls -lh "${TS_DEST}/tailscaled" "${TS_DEST}/tailscale"
+file "${TS_DEST}/tailscaled" "${TS_DEST}/tailscale" | grep -q "arm64" || {
+  echo "Expected arm64 Mach-O tailscale binaries!" >&2
+  file "${TS_DEST}/tailscaled" "${TS_DEST}/tailscale" >&2
+  exit 1
+}
 
 echo "=== Fetching TailRemote v${TAILREMOTE_VERSION} (macos-arm64) ==="
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
 ZIP_PATH="${TMP_DIR}/TailRemote-macos-arm64.zip"
 curl -fsSL -o "$ZIP_PATH" "$TAILREMOTE_URL"
 
