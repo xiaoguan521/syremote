@@ -139,6 +139,42 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun accountApiAsync(
+            requestId: String,
+            method: String,
+            serverUrl: String,
+            apiPath: String,
+            token: String,
+            bodyJson: String
+        ) {
+            bgExecutor.execute {
+                try {
+                    val json = Syremotets.accountAPIRequest(method, serverUrl, apiPath, token, bodyJson)
+                    resolveJsPromise(requestId, true, json)
+                } catch (e: Exception) {
+                    resolveJsPromise(requestId, false, e.message ?: "account api error")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun waitAssistTargetAsync(
+            requestId: String,
+            targetNodeId: String,
+            targetDnsName: String,
+            fallbackUrl: String
+        ) {
+            bgExecutor.execute {
+                try {
+                    val json = Syremotets.waitAndProbeAssistTarget(targetNodeId, targetDnsName, fallbackUrl, 10)
+                    resolveJsPromise(requestId, true, json)
+                } catch (e: Exception) {
+                    resolveJsPromise(requestId, false, e.message ?: "assist probe error")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun parseEnrollJSON(raw: String): String {
             return try {
                 Syremotets.parseEnrollJSON(raw)

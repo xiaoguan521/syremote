@@ -12,13 +12,16 @@
 | **iOS (iPhone / iPad)** | SwiftUI + `WKWebView` + XcodeGen | `SyRemote-<ver>-ios-unsigned.ipa` | 无需 \$99 付费开发者账号，配合免费官方 Tailscale 入网；支持粘贴电脑控制链接、Headscale 自动同步（带 MagicDNS 后缀补全）与三态横竖屏切换 |
 
 ### 统一设计 & 安全与流量策略
-- **UU 远程暗黑科技风 UI**：默认深炭黑底色 + 电光蓝/青色点缀，支持手动浅/深色切换；桌面端无边框一体标题栏、76px 紧凑图标侧栏、悬停直连预览卡与双击直连、离线设备折叠分组。
+- **多用户隔离 + 跨账号远程协助（v0.3.x 新增）**：支持账号注册/登录（可选邀请码）、一账号一独立 Headscale 分组（`autogroup:self`）、自助设备重命名与移除；支持 UU 远程风格 **9 位伙伴 ID + 6 位设备验证码** 跨账号临时点对点远程协助（默认 2 小时自动失效，可随时一键断开）。完整服务端升级与配置步骤见 **[部署与升级手册（docs/DEPLOY_AND_UPGRADE.md）](docs/DEPLOY_AND_UPGRADE.md)**。
+- **UU 远程精致现代 UI**：桌面端采用 860×580 紧凑主从布局与「被控中」状态提示，移动端支持独立内置 VPN（Android）与横竖屏三态切换。
 - **严格安全隔离**：桌面端主窗口与远控 Viewer 窗口权限严格隔离（Viewer 无任何 Tauri IPC）；四端均强制仅允许 `https`（`443`/`7443`）且不绕过 TLS 证书校验；前端零不安全 `innerHTML` 拼接；AuthKey 仅用于一次性注册，绝不写入本地配置。
 - **直连免流量 + 200 MB 中转额度**：P2P 直连完全免费，仅经 DERP 中转时累计达到 200 MB 自动注销节点（客户端本地计费属于软约束，建议同步部署 Headscale 服务端 `derp.quota` 实现强校验）。
 
 ---
 
 ## 快速上手
+
+> 📘 **Headscale 服务端部署、多用户 `acl.json` 配置与旧版平滑升级步骤**，请直接阅读：[部署与升级手册](docs/DEPLOY_AND_UPGRADE.md)。
 
 ### 1. Windows（单文件便携版）
 1. 下载 `SyRemote-<version>-portable.exe`（首次启动一次 UAC 用于创建 Wintun 虚拟网卡，配置与日志保存在同级 `SyRemoteData/` 目录；若本机同时装了官方 Tailscale 服务，请先退出或停止官方服务以避免 Wintun GUID 冲突）。

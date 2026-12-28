@@ -122,13 +122,135 @@
         </div>
       </section>
 
-      <!-- TAB 2: Network / Enroll / Sync -->
-      <section id="tab-network" class="tab-panel" aria-label="入网与同步" hidden>
-        <!-- Android Built-In Headscale Enrollment -->
-        <div id="android-enroll-panel" class="stack hidden">
+      <!-- TAB 2: Cross-User Remote Assistance (9-Digit Partner ID + 6-Digit Verification Code) -->
+      <section id="tab-assist" class="tab-panel" aria-label="远程协助" hidden>
+        <div id="mobile-assist-gate" class="assist-gate-card">
+          <div class="assist-gate-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </div>
+          <h2>跨账号远程协助</h2>
+          <p class="muted small">登录 SyRemote 账号后，输入对方电脑的 9 位伙伴 ID 与 6 位设备验证码即可临时建立点对点远控通道（支持横竖屏切换，默认 2 小时自动失效）。</p>
+          <button type="button" id="btn-assist-go-login" class="btn btn-primary btn-block">前往登录 / 注册账号</button>
+        </div>
+
+        <div id="mobile-assist-workspace" class="stack hidden">
+          <!-- iOS-only: select which node in your account represents this phone/tablet -->
+          <article id="ios-helper-node-card" class="card hidden">
+            <h2>当前主控设备（iOS Tailscale 节点）</h2>
+            <p class="muted small">请选择本台 iPhone / iPad 在 Headscale 中对应的设备节点，用于建立跨账号临时通道。</p>
+            <div class="form-group">
+              <select id="ios-helper-node-select" aria-label="选择本机节点"></select>
+            </div>
+          </article>
+
           <article class="card">
-            <h2>内置 Headscale 一键入网</h2>
-            <p class="muted small">直接粘贴电报机器人或微信龙虾发送的一次性邀请链接，自动提取服务器与 Key 并拉起内置 VPN。</p>
+            <h2>远程协助他人</h2>
+            <p class="muted small">输入对方 SyRemote 桌面端显示的 9 位伙伴 ID，通过验证码校验后即可直连其桌面。</p>
+            <div class="assist-input-row">
+              <input
+                id="mobile-assist-partner-id"
+                type="text"
+                inputmode="numeric"
+                maxlength="13"
+                autocomplete="off"
+                placeholder="请输入 9 位伙伴 ID（如 495 836 426）"
+                aria-label="伙伴 ID"
+              />
+              <button type="button" id="btn-mobile-assist-connect" class="btn btn-primary">连接</button>
+            </div>
+
+            <div id="mobile-assist-recent-block" class="assist-recent-block hidden">
+              <div class="label-row">
+                <span class="muted small">最近连接</span>
+                <button type="button" id="btn-mobile-clear-recent" class="btn-link">清除记录</button>
+              </div>
+              <div id="mobile-assist-recent-list" class="assist-recent-chips"></div>
+            </div>
+          </article>
+
+          <article id="mobile-assist-grants-card" class="card hidden">
+            <div class="label-row">
+              <h2>当前协助连接</h2>
+              <span class="pill-tag" id="mobile-assist-grants-count">0 个活跃</span>
+            </div>
+            <div id="mobile-assist-grants-list" class="assist-grants-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: Account Login / Network / Enroll / Sync -->
+      <section id="tab-network" class="tab-panel" aria-label="账号与入网" hidden>
+        <div class="stack">
+          <!-- Multi-User Account Card (Unified across Android & iOS) -->
+          <article class="card" id="mobile-account-card">
+            <div class="label-row">
+              <h2>SyRemote 多用户账号</h2>
+              <span class="pill-tag" id="mobile-account-badge">未登录</span>
+            </div>
+            <p class="muted small">每个账号独享隔离分组，登录后自动同步设备并开启跨账号远程协助。</p>
+
+            <div id="mobile-account-logged-out">
+              <div class="auth-seg-tabs" role="tablist" aria-label="登录或注册">
+                <button type="button" class="auth-seg-btn active" id="mobile-auth-tab-login" role="tab" aria-selected="true">登录</button>
+                <button type="button" class="auth-seg-btn" id="mobile-auth-tab-register" role="tab" aria-selected="false">注册新账号</button>
+              </div>
+
+              <div class="form-group">
+                <label for="mobile-auth-server">控制服务器地址</label>
+                <input id="mobile-auth-server" type="url" placeholder="https://hs.201807.xyz" />
+              </div>
+              <div class="form-group">
+                <label for="mobile-auth-username">用户名</label>
+                <input id="mobile-auth-username" type="text" autocomplete="username" placeholder="3-32 位小写字母、数字或下划线" />
+              </div>
+              <div class="form-group">
+                <label for="mobile-auth-password">密码</label>
+                <input id="mobile-auth-password" type="password" autocomplete="current-password" placeholder="至少 6 位密码" />
+              </div>
+              <div class="form-group hidden" id="mobile-auth-displayname-group">
+                <label for="mobile-auth-displayname">显示名称（可选）</label>
+                <input id="mobile-auth-displayname" type="text" placeholder="例如：小陈的手机" />
+              </div>
+              <div class="form-group hidden" id="mobile-auth-invite-group">
+                <label for="mobile-auth-invite" id="mobile-auth-invite-label">邀请码（可选）</label>
+                <input id="mobile-auth-invite" type="text" autocomplete="off" placeholder="如开启邀请制，请输入 SYR-XXXX-XXXX" />
+              </div>
+
+              <p id="mobile-auth-error" class="inline-error hidden"></p>
+              <button type="button" id="btn-mobile-auth-submit" class="btn btn-primary btn-block">登录并同步设备</button>
+            </div>
+
+            <div id="mobile-account-logged-in" class="hidden">
+              <div class="info-row">
+                <span class="info-label">当前账号</span>
+                <span class="info-val" id="mobile-account-user">-</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">所属方案</span>
+                <span class="info-val" id="mobile-account-plan">免费版</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">账号下设备</span>
+                <span class="info-val code-val" id="mobile-account-devcount">0 台</span>
+              </div>
+              <div class="btn-pair" style="margin-top: 12px;">
+                <button type="button" id="btn-mobile-account-enroll" class="btn btn-primary">同步 / 重新入网</button>
+                <button type="button" id="btn-mobile-account-logout" class="btn btn-danger">退出账号</button>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Android Built-In Headscale Manual Enrollment Fallback -->
+        <div id="android-enroll-panel" class="stack hidden" style="margin-top: 12px;">
+          <article class="card">
+            <h2>高级：一次性邀请链接 / 手动入网</h2>
+            <p class="muted small">可选兼容模式：直接粘贴电报机器人或管理员下发的一次性预授权 Key。</p>
 
             <div class="form-group">
               <label for="input-login-server">控制服务器 (Headscale URL)</label>
@@ -148,7 +270,7 @@
               <input id="input-hostname" type="text" placeholder="例如：my-android-phone" />
             </div>
 
-            <button type="button" id="btn-enroll" class="btn btn-primary btn-block">立即入网并启动 VPN</button>
+            <button type="button" id="btn-enroll" class="btn btn-outline btn-block">使用 Key 手动入网</button>
             <p id="enroll-feedback" class="feedback-text"></p>
           </article>
 
@@ -164,18 +286,18 @@
             <div class="action-row danger-row">
               <div>
                 <strong>退出并注销节点</strong>
-                <p class="muted small">清除登录凭据，下次需重新输入 Key</p>
+                <p class="muted small">清除登录凭据，下次需重新入网</p>
               </div>
               <button type="button" id="btn-logout" class="btn btn-danger btn-sm">注销</button>
             </div>
           </article>
         </div>
 
-        <!-- iOS / PWA Host Import & Headscale Sync -->
-        <div id="ios-sync-panel" class="stack hidden">
+        <!-- iOS / PWA Host Import & Legacy Headscale Sync -->
+        <div id="ios-sync-panel" class="stack hidden" style="margin-top: 12px;">
           <article class="card">
-            <h2>添加要远程控制的电脑</h2>
-            <p class="muted small">在电脑版 SyRemote 点「复制控制链接」，粘贴到这里即可一键保存为设备卡片。</p>
+            <h2>手动添加电脑链接（可选）</h2>
+            <p class="muted small">在电脑版 SyRemote 点「复制控制链接」，粘贴到这里即可保存为快捷卡片。</p>
 
             <div class="form-group">
               <label for="ios-host-url">电脑控制链接或 MagicDNS 域名</label>
@@ -193,12 +315,12 @@
                 <option value="linux">Linux</option>
               </select>
             </div>
-            <button type="button" id="btn-save-host" class="btn btn-primary btn-block">保存电脑并探测状态</button>
+            <button type="button" id="btn-save-host" class="btn btn-outline btn-block">保存电脑并探测状态</button>
           </article>
 
           <article class="card">
-            <h2>Headscale 自动同步全部电脑 (可选)</h2>
-            <p class="muted small">填写 Headscale 地址与只读 API Key 后，自动同步网络内的全部电脑设备，无需逐台手动添加。</p>
+            <h2>高级：Headscale API Key 同步（旧版兼容）</h2>
+            <p class="muted small">已登录上方 SyRemote 账号时会自动同步本账号设备，无需再填写管理员 API Key。</p>
 
             <div class="form-group">
               <label for="ios-hs-url">Headscale 服务器地址</label>
@@ -206,14 +328,14 @@
             </div>
             <div class="form-group">
               <label for="ios-hs-apikey">Headscale API Key</label>
-              <input id="ios-hs-apikey" type="password" autocomplete="off" placeholder="留空仅使用手动保存的电脑列表" />
+              <input id="ios-hs-apikey" type="password" autocomplete="off" placeholder="留空即可" />
             </div>
             <div class="form-group">
-              <label for="ios-hs-domain">MagicDNS 域名后缀 (推荐填写，用于匹配 HTTPS 证书)</label>
+              <label for="ios-hs-domain">MagicDNS 域名后缀</label>
               <input id="ios-hs-domain" type="text" placeholder="例如：tail.201807.xyz" />
             </div>
             <div class="btn-pair">
-              <button type="button" id="btn-save-hs-sync" class="btn btn-primary">保存并同步</button>
+              <button type="button" id="btn-save-hs-sync" class="btn btn-outline">保存并同步</button>
               <button type="button" id="btn-clear-hs-sync" class="btn btn-outline">清除配置</button>
             </div>
             <p id="ios-sync-feedback" class="feedback-text"></p>
@@ -221,15 +343,15 @@
         </div>
       </section>
 
-      <!-- TAB 3: Profile / Quota / Gestures -->
+      <!-- TAB 4: Profile / Quota / Gestures -->
       <section id="tab-about" class="tab-panel" aria-label="关于与手势" hidden>
         <div class="stack">
           <article class="card">
             <h2>移动端远控触控指南</h2>
             <ul class="guide-list">
-              <li><strong>全屏横屏控制</strong>：点击在线电脑卡片自动进入沉浸式横屏画面，支持 120fps 硬件解码 WebRTC。</li>
-              <li><strong>顶部悬浮控制条</strong>：远控画面顶部自带可收起工具条，提供 <code>Esc</code>、<code>Ctrl</code>、<code>Alt</code>、<code>Win</code>、<code>Tab</code>、<code>软键盘</code> 与<code>切换横竖屏</code>。</li>
-              <li><strong>直连免流量策略</strong>：Android 内置引擎下 P2P 直连完全免费，仅经 DERP 中转时计入 200 MB 额度。</li>
+              <li><strong>全屏横竖屏切换</strong>：点击在线电脑卡片自动进入沉浸式画面，顶部悬浮条一键切换横屏 / 竖屏。</li>
+              <li><strong>顶部悬浮控制条</strong>：提供 <code>Esc</code>、<code>Ctrl</code>、<code>Alt</code>、<code>Win</code>、<code>Tab</code>、<code>软键盘</code> 与<code>旋转方向</code>。</li>
+              <li><strong>跨账号远程协助</strong>：在底部「协助」输入 9 位伙伴 ID 与 6 位验证码即可安全协助他人电脑。</li>
             </ul>
           </article>
 
@@ -237,7 +359,7 @@
             <h2>版本与运行环境</h2>
             <div class="info-row">
               <span class="info-label">应用版本</span>
-              <span class="info-val code-val" id="about-version">v0.2.7</span>
+              <span class="info-val code-val" id="about-version">v0.3.1</span>
             </div>
             <div class="info-row">
               <span class="info-label">运行模式</span>
@@ -252,19 +374,24 @@
       </section>
     </main>
 
-    <!-- Bottom Tab Navigation Bar -->
+    <!-- Bottom Tab Navigation Bar (4 Tabs) -->
     <nav class="bottom-nav" aria-label="底部主导航">
       <button type="button" class="nav-tab active" data-tab="tab-devices" aria-current="page">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
         <span>设备</span>
         <span class="tab-badge" id="online-count">0</span>
       </button>
+      <button type="button" class="nav-tab" data-tab="tab-assist">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>协助</span>
+        <span class="tab-badge hidden" id="assist-tab-badge">0</span>
+      </button>
       <button type="button" class="nav-tab" data-tab="tab-network">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        <span>入网</span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span>账号</span>
       </button>
       <button type="button" class="nav-tab" data-tab="tab-about">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
         <span>我的</span>
       </button>
     </nav>
@@ -294,9 +421,54 @@
       </div>
     </div>
     <div class="sheet-actions">
-      <button type="button" id="detail-delete-btn" class="btn btn-danger hidden">删除设备</button>
+      <button type="button" id="detail-rename-btn" class="btn btn-outline hidden">重命名</button>
+      <button type="button" id="detail-delete-btn" class="btn btn-danger hidden">移除设备</button>
       <button type="button" id="detail-exit-btn" class="btn btn-outline hidden">设为出口节点</button>
       <button type="button" id="detail-connect-btn" class="btn btn-primary">进入远程桌面</button>
+    </div>
+  </dialog>
+
+  <!-- UU-Style Verification Code Sheet ("输入设备验证码") -->
+  <dialog id="assist-code-dialog" class="sheet-dialog" aria-labelledby="assist-code-title">
+    <div class="sheet-header">
+      <h2 id="assist-code-title">输入设备验证码</h2>
+      <button type="button" id="assist-code-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <p class="muted small" id="assist-code-sub" style="margin-top: 0;">正在对 --- --- --- 发起远程协助</p>
+    <div class="form-group">
+      <div class="input-eye-row">
+        <input
+          id="mobile-assist-code-input"
+          type="password"
+          autocomplete="off"
+          maxlength="32"
+          placeholder="请输入对方 6 位验证码或自定义密码"
+          aria-label="设备验证码"
+        />
+        <button type="button" id="btn-mobile-code-eye" class="icon-btn" aria-label="显示或隐藏验证码">👁</button>
+      </div>
+      <p id="mobile-assist-code-error" class="inline-error hidden">验证码错误，请重新输入</p>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" id="assist-code-cancel" class="btn btn-outline">取消</button>
+      <button type="button" id="assist-code-submit" class="btn btn-primary">连接</button>
+    </div>
+  </dialog>
+
+  <!-- Rename Device Sheet -->
+  <dialog id="rename-dialog" class="sheet-dialog" aria-labelledby="rename-title">
+    <div class="sheet-header">
+      <h2 id="rename-title">重命名设备</h2>
+      <button type="button" id="rename-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <p class="muted small" style="margin-top: 0;">仅支持小写字母、数字与连字符（DNS 主机名格式）。</p>
+    <div class="form-group">
+      <input id="mobile-rename-input" type="text" maxlength="63" autocomplete="off" placeholder="例如：office-pc" aria-label="新设备名" />
+      <p id="mobile-rename-error" class="inline-error hidden"></p>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" id="rename-cancel" class="btn btn-outline">取消</button>
+      <button type="button" id="rename-save" class="btn btn-primary">保存</button>
     </div>
   </dialog>
 

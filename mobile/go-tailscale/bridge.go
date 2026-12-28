@@ -40,6 +40,7 @@ type PlatformCallback interface {
 // NodeInfoDTO matches the desktop SyRemote frontend NodeInfo contract.
 type NodeInfoDTO struct {
 	ID             string   `json:"id"`
+	PublicKey      string   `json:"publicKey"`
 	HostName       string   `json:"hostName"`
 	DNSName        string   `json:"dnsName"`
 	OS             string   `json:"os"`
@@ -543,6 +544,7 @@ func peerToDTO(p *ipnstate.PeerStatus) NodeInfoDTO {
 	}
 	return NodeInfoDTO{
 		ID:             string(p.ID),
+		PublicKey:      p.PublicKey.String(),
 		HostName:       p.HostName,
 		DNSName:        strings.TrimSuffix(p.DNSName, "."),
 		OS:             p.OS,

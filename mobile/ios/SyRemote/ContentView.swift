@@ -105,6 +105,21 @@ private struct DashboardWebView: UIViewRepresentable {
                         self.resolve(id: id, ok: false, value: error.localizedDescription)
                     }
 
+                case "syremoteApi":
+                    let method = (payload["method"] as? String) ?? "GET"
+                    let server = (payload["serverUrl"] as? String) ?? ""
+                    let apiPath = (payload["path"] as? String) ?? ""
+                    let token = (payload["token"] as? String) ?? ""
+                    let bodyJson = (payload["bodyJson"] as? String) ?? ""
+                    let res = await HeadscaleClient.syremoteAPIRequest(
+                        method: method,
+                        serverURL: server,
+                        apiPath: apiPath,
+                        token: token,
+                        bodyJSON: bodyJson
+                    )
+                    self.resolve(id: id, ok: true, value: res)
+
                 default:
                     self.resolve(id: id, ok: false, value: "unknown action: \(action)")
                 }

@@ -50,10 +50,24 @@ enum HeadscaleClient {
             do {
                 let (_, resp) = try await session.data(for: req)
                 if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    var activeSessions = 0
+                    let statusStr = base.hasSuffix("/") ? "\(base)api/status" : "\(base)/api/status"
+                    if let statusURL = URL(string: statusStr) {
+                        var sReq = URLRequest(url: statusURL)
+                        sReq.httpMethod = "GET"
+                        sReq.timeoutInterval = 1.5
+                        if let (sData, sResp) = try? await session.data(for: sReq),
+                           let sHttp = sResp as? HTTPURLResponse, (200...299).contains(sHttp.statusCode),
+                           let sObj = try? JSONSerialization.jsonObject(with: sData) as? [String: Any],
+                           let sessions = sObj["activeSessions"] as? Int {
+                            activeSessions = sessions
+                        }
+                    }
                     return [
                         "reachable": true,
                         "url": base,
                         "status": http.statusCode,
+                        "activeSessions": activeSessions,
                     ]
                 }
             } catch {
@@ -61,7 +75,95 @@ enum HeadscaleClient {
             }
         }
 
-        return ["reachable": false, "url": candidates.first ?? rawURL]
+        return ["reachable": false, "url": candidates.first ?? rawURL, "activeSessions": 0]
+    }
+
+    static func syremoteAPIRequest(
+        method: String,
+        serverURL: String,
+        apiPath: String,
+        token: String,
+        bodyJSON: String
+    ) async -> [String: Any] {
+        let base = serverURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let parsedBase = URL(string: base),
+              let scheme = parsedBase.scheme?.lowercased(),
+              let host = parsedBase.host?.lowercased(), !host.isEmpty else {
+            return ["ok": false, "status": 400, "error": "控制服务器地址格式无效", "errorCode": "INVALID_SERVER"]
+        }
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+            return ["ok": false, "status": 400, "error": "控制服务器地址必须使用 https://", "errorCode": "INVALID_SERVER"]
+        }
+
+        let upperMethod = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard ["GET", "POST", "PATCH", "DELETE"].contains(upperMethod) else {
+            return ["ok": false, "status": 400, "error": "不支持的请求方法", "errorCode": "INVALID_METHOD"]
+        }
+
+        let cleanPath = apiPath.hasPrefix("/") ? apiPath : "/\(apiPath)"
+        guard let fullURL = URL(string: "\(base)/syremote/api\(cleanPath)") else {
+            return ["ok": false, "status": 400, "error": "请求路径无效", "errorCode": "INVALID_URL"]
+        }
+
+        var req = URLRequest(url: fullURL)
+        req.httpMethod = upperMethod
+        req.timeoutInterval = 15.0
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanToken.isEmpty {
+            req.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization")
+        }
+        if upperMethod != "GET", !bodyJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = bodyJSON.data(using: .utf8)
+        }
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let ok = (200...299).contains(statusCode)
+            let parsedObj = try? JSONSerialization.jsonObject(with: data)
+            if ok {
+                return [
+                    "ok": true,
+                    "status": statusCode,
+                    "data": parsedObj ?? [:],
+                ]
+            }
+            if let errDict = parsedObj as? [String: Any],
+               let errMsg = errDict["error"] as? String, !errMsg.isEmpty {
+                return [
+                    "ok": false,
+                    "status": statusCode,
+                    "error": errMsg,
+                    "errorCode": (errDict["errorCode"] as? String) ?? "HTTP_ERROR",
+                ]
+            }
+            if statusCode == 404 {
+                return [
+                    "ok": false,
+                    "status": 404,
+                    "error": "服务器尚未启用 SyRemote 多用户服务（请在 Headscale 配置中开启 syremote.enabled: true）",
+                    "errorCode": "NOT_ENABLED",
+                ]
+            }
+            return [
+                "ok": false,
+                "status": statusCode,
+                "error": "服务器返回错误 (\(statusCode))",
+                "errorCode": "HTTP_ERROR",
+            ]
+        } catch {
+            return [
+                "ok": false,
+                "status": 0,
+                "error": "无法连接服务器: \(error.localizedDescription)",
+                "errorCode": "NETWORK_ERROR",
+            ]
+        }
     }
 
     static func fetchHeadscaleNodes(
