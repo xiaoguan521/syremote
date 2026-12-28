@@ -1434,6 +1434,7 @@ pub fn run() {
                 paths.tailscaled.to_string_lossy().to_string(),
             );
             host_env.insert("SYREMOTE_DISABLE_UPDATER".to_string(), "1".to_string());
+            host_env.insert("SYREMOTE_HIDE_TRAY".to_string(), "1".to_string());
 
             let host = HostManager::new(
                 paths.host_exe.clone(),

@@ -5,7 +5,7 @@
  * Cross-platform vendor binary fetcher for SyRemote.
  * Downloads and verifies:
  *  - Tailscale 1.106.6 Windows amd64 (tailscaled.exe, tailscale.exe, wintun.dll)
- *  - TailRemote v2.5.1-syremote.1 Windows x64 (our fork host and Web/ viewer assets)
+ *  - TailRemote v2.5.1-syremote.2 Windows x64 (our fork host and Web/ viewer assets)
  */
 
 const fs = require('node:fs');
@@ -18,9 +18,9 @@ const TAILSCALE_VERSION = '1.106.6';
 const TAILSCALE_URL = `https://pkgs.tailscale.com/stable/tailscale-setup-${TAILSCALE_VERSION}-amd64.msi`;
 const TAILSCALE_SHA256 = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b';
 
-const TAILREMOTE_VERSION = '2.5.1-syremote.1';
+const TAILREMOTE_VERSION = '2.5.1-syremote.2';
 const TAILREMOTE_URL = `https://github.com/xiaoguan521/tailremote/releases/download/v${TAILREMOTE_VERSION}/TailRemote-windows-x64.zip`;
-const TAILREMOTE_SHA256 = 'c0bb61fad3cc35fbb2e2b826e7a598a18af44a43db11a808f5ef9e470ce226ca';
+const TAILREMOTE_SHA256 = '408b7dabaadbfc5f5b328c3a3d43f9b49f76a803152d23f9348e544e95f431f7';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const VENDOR_DIR = path.join(ROOT_DIR, 'vendor');

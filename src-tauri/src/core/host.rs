@@ -27,6 +27,27 @@ pub struct HostActionResult {
     pub pid: Option<u32>,
 }
 
+/// Returns the direct embedded-host arguments so TailRemote runs inside SyRemote's
+/// process tree without spawning a separate system tray icon or login-item entry.
+pub fn host_launch_args() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        // Windows `TailRemote.exe --host` runs `tv::serve()` directly without
+        // Shell_NotifyIconW, panel window, or ensureDefaultLaunchAtLogin().
+        &["--host"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Run the bundle binary directly with `--headless` (instead of `start --headless`
+        // which uses `open -a` and drops SyRemote env vars) together with SYREMOTE_HIDE_TRAY=1.
+        &["--headless"]
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        &["start", "--headless"]
+    }
+}
+
 impl HostManager {
     pub fn new(
         host_exe: PathBuf,
@@ -71,7 +92,7 @@ impl HostManager {
         }
 
         let mut cmd = Command::new(&self.host_exe);
-        cmd.args(["start", "--headless"]).stdin(Stdio::null());
+        cmd.args(host_launch_args()).stdin(Stdio::null());
 
         let mut logged = false;
         if let Some(log_path) = &self.log_file {
@@ -133,7 +154,8 @@ impl HostManager {
             stopped = true;
         }
 
-        if self.host_exe.is_file() {
+        // Fallback cleanup for any pre-existing detached TailRemote tray instance.
+        if force && !stopped && self.host_exe.is_file() {
             let mut cmd = Command::new(&self.host_exe);
             cmd.arg("stop")
                 .stdin(Stdio::null())
@@ -163,4 +185,19 @@ pub async fn host_health_check(timeout: Duration) -> bool {
         tokio::time::timeout(timeout, TcpStream::connect(("127.0.0.1", HOST_LOCAL_PORT))).await,
         Ok(Ok(_))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_launch_args;
+
+    #[test]
+    fn launch_args_match_embedded_host_mode() {
+        let args = host_launch_args();
+        assert!(!args.is_empty());
+        #[cfg(target_os = "windows")]
+        assert_eq!(args, &["--host"]);
+        #[cfg(target_os = "macos")]
+        assert_eq!(args, &["--headless"]);
+    }
 }
