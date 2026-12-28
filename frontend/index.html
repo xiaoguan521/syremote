@@ -233,7 +233,7 @@
               <input type="search" id="device-search" placeholder="搜索设备名称、系统..." aria-label="搜索设备" />
             </div>
 
-            <div class="segmented-control" role="tablist" aria-label="设备筛选范围">
+            <div id="scope-segmented-control" class="segmented-control" role="tablist" aria-label="设备筛选范围" data-pro-feature="true" hidden>
               <button type="button" class="seg-btn active" id="scope-remote-btn" data-scope="remote" role="tab" aria-selected="true">
                 <span>可远控</span>
                 <span class="seg-count mono" id="scope-remote-count">0</span>
@@ -320,8 +320,8 @@
               </div>
             </article>
 
-            <!-- Card 3: Exit Node & Relay Quota -->
-            <article class="settings-card">
+            <!-- Card 3: Exit Node & Relay Quota (Pro Feature — Hidden by Default) -->
+            <article id="settings-pro-routing-card" class="settings-card" data-pro-feature="true" hidden>
               <div class="settings-card-head">
                 <div>
                   <h2>出口路由与中转流量</h2>

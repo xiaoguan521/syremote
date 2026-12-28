@@ -16,6 +16,8 @@ const tauriClipboard = window.__TAURI__ && window.__TAURI__.clipboardManager;
 const tauriWindowApi = window.__TAURI__ && window.__TAURI__.window;
 
 const THEME_STORAGE_KEY = 'syremote-theme-v2';
+// Pro features ("全部组网" view, Exit Node routing, and Settings relay-quota card) are hidden for now and reserved for future Pro release.
+const PRO_FEATURES_ENABLED = false;
 
 async function invoke(cmd, args = {}) {
   if (!tauriCore || typeof tauriCore.invoke !== 'function') {
@@ -416,8 +418,14 @@ function selectDevice(deviceId) {
   renderSpotlight();
 }
 
+function applyProFeatureVisibility() {
+  document.querySelectorAll('[data-pro-feature="true"]').forEach((el) => {
+    el.hidden = !PRO_FEATURES_ENABLED;
+  });
+}
+
 function setScope(scope) {
-  state.scope = scope === 'all' ? 'all' : 'remote';
+  state.scope = PRO_FEATURES_ENABLED && scope === 'all' ? 'all' : 'remote';
   const remoteBtn = $('scope-remote-btn');
   const allBtn = $('scope-all-btn');
   const isRemote = state.scope === 'remote';
@@ -550,7 +558,9 @@ function renderSidebarDevices() {
   const controllable = state.devices.filter(isDeviceControllable);
 
   $('remote-count-badge').textContent = String(controllable.length);
-  $('sidebar-all-count').textContent = String(state.devices.length);
+  $('sidebar-all-count').textContent = String(
+    PRO_FEATURES_ENABLED ? state.devices.length : controllable.length,
+  );
 
   if (controllable.length === 0) {
     const hint = document.createElement('div');
@@ -729,7 +739,7 @@ function renderAllGrid() {
   $('scope-remote-count').textContent = String(controllable.length);
   $('scope-all-count').textContent = String(state.devices.length);
 
-  const baseList = state.scope === 'remote' ? controllable : state.devices;
+  const baseList = (!PRO_FEATURES_ENABLED || state.scope === 'remote') ? controllable : state.devices;
   const filtered = baseList.filter((d) => {
     if (!query) return true;
     const tagStr = Array.isArray(d.tags) ? d.tags.join(' ').toLowerCase() : '';
@@ -757,18 +767,22 @@ function renderAllGrid() {
       btn.textContent = '前往入网';
       btn.addEventListener('click', () => showView('settings'));
       act.appendChild(btn);
-    } else if (state.scope === 'remote' && !query) {
+    } else if ((!PRO_FEATURES_ENABLED || state.scope === 'remote') && !query) {
       h.textContent = '暂无已开启远控的在线设备';
-      p.textContent = `当前组网内共有 ${state.devices.length} 个设备，但尚未探测到开启远控的主机。`;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-secondary btn-sm';
-      btn.textContent = `查看全部组网 (${state.devices.length})`;
-      btn.addEventListener('click', () => setScope('all'));
-      act.appendChild(btn);
+      if (PRO_FEATURES_ENABLED) {
+        p.textContent = `当前组网内共有 ${state.devices.length} 个设备，但尚未探测到开启远控的主机。`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary btn-sm';
+        btn.textContent = `查看全部组网 (${state.devices.length})`;
+        btn.addEventListener('click', () => setScope('all'));
+        act.appendChild(btn);
+      } else {
+        p.textContent = '请在目标电脑的 SyRemote 中开启「允许被控」，开启后将自动显示在这里。';
+      }
     } else {
       h.textContent = '没有匹配的设备';
-      p.textContent = '请调整搜索关键词或切换筛选范围。';
+      p.textContent = PRO_FEATURES_ENABLED ? '请调整搜索关键词或切换筛选范围。' : '请调整搜索关键词。';
     }
 
     empty.append(h, p);
@@ -845,16 +859,18 @@ function openDeviceDetail(device, currentExitNode) {
 
   const tagsEl = $('detail-tags');
   const tagNodes = [];
-  if (isCurrentExit) {
-    const ex = document.createElement('span');
-    ex.className = 'acl-chip';
-    ex.textContent = '当前出口';
-    tagNodes.push(ex);
-  } else if (device.exitNodeOption) {
-    const exOpt = document.createElement('span');
-    exOpt.className = 'acl-chip';
-    exOpt.textContent = '支持出口';
-    tagNodes.push(exOpt);
+  if (PRO_FEATURES_ENABLED) {
+    if (isCurrentExit) {
+      const ex = document.createElement('span');
+      ex.className = 'acl-chip';
+      ex.textContent = '当前出口';
+      tagNodes.push(ex);
+    } else if (device.exitNodeOption) {
+      const exOpt = document.createElement('span');
+      exOpt.className = 'acl-chip';
+      exOpt.textContent = '支持出口';
+      tagNodes.push(exOpt);
+    }
   }
   if (Array.isArray(device.tags)) {
     for (const t of device.tags) {
@@ -876,7 +892,7 @@ function openDeviceDetail(device, currentExitNode) {
   $('detail-connect-btn').classList.toggle('hidden', !reachable);
 
   const exitBtn = $('detail-exit-btn');
-  const showExit = Boolean(device.exitNodeOption && device.online && !isSelf);
+  const showExit = PRO_FEATURES_ENABLED && Boolean(device.exitNodeOption && device.online && !isSelf);
   exitBtn.classList.toggle('hidden', !showExit);
   if (showExit) {
     exitBtn.textContent = isCurrentExit ? '取消此出口节点' : '设为出口节点';
@@ -1433,6 +1449,7 @@ function startPolling() {
 
 async function init() {
   initTheme();
+  applyProFeatureVisibility();
   setupEvents();
   await loadMeta();
   await refresh(true);

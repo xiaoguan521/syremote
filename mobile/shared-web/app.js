@@ -13,6 +13,8 @@ const THEME_KEY = 'syremote-mobile-theme';
 const SAVED_HOSTS_KEY = 'syremote-ios-hosts';
 const HS_SYNC_KEY = 'syremote-ios-hs-sync';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+// Pro features (All-Tailnet node view, Exit Node routing) are kept intact behind this flag for future Pro release.
+const PRO_FEATURES_ENABLED = false;
 
 const platform = detectPlatform();
 
@@ -253,7 +255,7 @@ function openDetailDialog(device) {
   $('detail-connect-btn').classList.toggle('hidden', !reachable);
   $('detail-delete-btn').classList.toggle('hidden', !device.manualSaved);
 
-  const showExit = platform === 'android' && Boolean(device.exitNodeOption && device.online);
+  const showExit = PRO_FEATURES_ENABLED && platform === 'android' && Boolean(device.exitNodeOption && device.online);
   $('detail-exit-btn').classList.toggle('hidden', !showExit);
   if (showExit) {
     const isCur = state.config && state.config.exitNode &&
@@ -345,7 +347,7 @@ function createDeviceCard(device) {
 function renderDevices() {
   const container = $('devices-container');
   const query = ($('device-search').value || '').trim().toLowerCase();
-  const showAll = $('filter-online-only').checked;
+  const showAll = PRO_FEATURES_ENABLED && $('filter-online-only').checked;
   const filtered = state.devices.filter((d) => {
     const isRemoteReady = Boolean((d.probe && d.probe.reachable && d.probe.url) || d.manualSaved);
     if (!showAll && !isRemoteReady) return false;
