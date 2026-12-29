@@ -1638,6 +1638,13 @@ summary:focus-visible {
   width: min(400px, calc(100vw - 32px));
 }
 
+.modal-copy {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 .modal-dialog::backdrop {
   background: var(--backdrop);
 }

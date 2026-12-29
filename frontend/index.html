@@ -384,7 +384,7 @@
                   </svg>
                   <span>关于 SyRemote</span>
                 </span>
-                <span class="list-nav-value mono" id="settings-version-summary">v0.4.1</span>
+                <span class="list-nav-value mono" id="settings-version-summary">v0.4.2</span>
                 <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
               </button>
 
@@ -537,7 +537,7 @@
               <dl class="kv-list">
                 <div class="kv-row">
                   <dt>当前版本</dt>
-                  <dd class="mono" id="app-version-val">v0.4.1</dd>
+                  <dd class="mono" id="app-version-val">v0.4.2</dd>
                 </div>
                 <div class="kv-row">
                   <dt>运行形态</dt>
@@ -791,28 +791,31 @@
   </dialog>
 
   <!-- Force Password Change Modal -->
-  <dialog id="force-password-dialog" class="modal-dialog modal-compact" aria-labelledby="force-password-title">
+  <dialog id="force-password-dialog" class="modal-dialog modal-auth" aria-labelledby="force-password-title">
     <div class="modal-head">
-      <div class="modal-head-text">
-        <h2 id="force-password-title" class="modal-title">请设置新密码</h2>
-        <p class="modal-subtitle">当前账号密码已被管理员重置，首次登录必须设置新密码后才能继续使用。</p>
-      </div>
+      <h1 id="force-password-title" class="modal-title">请设置新密码</h1>
     </div>
-    <div class="modal-body">
-      <label class="form-field">
-        <span class="field-label">当前临时密码</span>
-        <input id="force-current-password" type="password" class="input" autocomplete="current-password" placeholder="输入收到的临时密码">
-      </label>
-      <label class="form-field">
-        <span class="field-label">新密码</span>
-        <input id="force-new-password" type="password" class="input" autocomplete="new-password" placeholder="至少 6 位">
-      </label>
-      <label class="form-field">
-        <span class="field-label">确认新密码</span>
-        <input id="force-confirm-password" type="password" class="input" autocomplete="new-password" placeholder="再次输入新密码">
-      </label>
+    <p class="modal-copy">当前账号密码已被管理员重置，首次登录必须设置新密码后才能继续使用。</p>
+
+    <div class="auth-form-stack">
+      <div class="form-group">
+        <label for="force-current-password">当前临时密码</label>
+        <input id="force-current-password" type="password" autocomplete="current-password" placeholder="输入收到的临时密码" />
+      </div>
+
+      <div class="form-group">
+        <label for="force-new-password">新密码</label>
+        <input id="force-new-password" type="password" autocomplete="new-password" placeholder="至少 6 位" />
+      </div>
+
+      <div class="form-group">
+        <label for="force-confirm-password">确认新密码</label>
+        <input id="force-confirm-password" type="password" autocomplete="new-password" placeholder="再次输入新密码" />
+      </div>
+
       <div id="force-password-error" class="inline-error-text" hidden></div>
     </div>
+
     <div class="modal-actions modal-actions-split">
       <button type="button" id="force-password-logout-btn" class="text-action-btn">退出登录</button>
       <div class="modal-actions-right">
