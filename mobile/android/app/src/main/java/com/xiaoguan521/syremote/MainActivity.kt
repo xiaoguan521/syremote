@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private var awaitingPermission = false
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val pollExecutor = Executors.newSingleThreadExecutor()
+    private val apiExecutor = Executors.newCachedThreadPool()
 
     private val vpnConsentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -84,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         activeVpn = null
         bgExecutor.shutdown()
         pollExecutor.shutdown()
+        apiExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -189,7 +191,7 @@ class MainActivity : AppCompatActivity() {
             token: String,
             bodyJson: String
         ) {
-            bgExecutor.execute {
+            apiExecutor.execute {
                 try {
                     val json = Syremotets.accountAPIRequest(method, serverUrl, apiPath, token, bodyJson)
                     resolveJsPromise(requestId, true, json)
@@ -206,7 +208,7 @@ class MainActivity : AppCompatActivity() {
             targetDnsName: String,
             fallbackUrl: String
         ) {
-            bgExecutor.execute {
+            apiExecutor.execute {
                 try {
                     val json = Syremotets.waitAndProbeAssistTarget(targetNodeId, targetDnsName, fallbackUrl, 10)
                     resolveJsPromise(requestId, true, json)
