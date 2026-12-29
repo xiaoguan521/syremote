@@ -872,17 +872,9 @@ impl AppState {
             self.stop_serve().await;
             let stop_ok = self.host.lock().unwrap().stop(true);
             if !stop_ok {
-                let rollback = {
-                    let mut cfg = self.config.lock().unwrap();
-                    cfg.host_enabled = true;
-                    cfg.save(&self.paths.config_file).ok()
-                };
-                if let Some(rb) = rollback {
-                    *self.config.lock().unwrap() = rb;
-                }
-                self.sync_tray_host_checked(true);
+                // G04: Always preserve the user's OFF intent so restart never auto-re-enables host.
                 let _ = app.emit("syremote:trigger-refresh", ());
-                return Err("关闭本机访问时停止远控服务失败，已保留开启状态，请手动检查后台进程".to_string());
+                return Err("已保存关闭意愿并停止发布，但远控进程停止未确认，请手动检查后台进程".to_string());
             }
         }
 

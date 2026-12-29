@@ -184,6 +184,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun cancelPendingEnroll() {
+            runOnUiThread {
+                pendingAfterVpnPermission = null
+            }
+        }
+
+        @JavascriptInterface
         fun enroll(loginServer: String, authKey: String, hostname: String) {
             runOnUiThread {
                 ensureVpnPermissionAndRun {

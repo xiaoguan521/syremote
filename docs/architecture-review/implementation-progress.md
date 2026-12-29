@@ -1,33 +1,27 @@
 # 整改实施进度跟踪
 
-更新时间：2026-12-29
+更新时间：2026-12-29（含 `GEMINI_REVIEW.md` 复审修复）
 
-## 阶段总览
+## G01～G10 复审整改追踪表
 
-| 阶段 | 目标 | 状态 | 备注 |
-| --- | --- | --- | --- |
-| 阶段 0 | 建立三仓 Git 与测试基线 | 已完成 | 三仓提交与 L11 一致，基线测试完成 |
-| 阶段 1 | 恢复核心业务流程（R01～R04、R13） | 已完成 | 移动端回归测试 7/7、Rust `--locked` 测试 26/26 通过 |
-| 阶段 2 | 权限、连接与会话一致性（R05～R08、R11） | 已完成 | 本机联动失败回滚、定向 ACL、撤销幂等重试、过期授权过滤、地址重解析 |
-| 阶段 3 | 核心领域模型与服务端重构（R07～R10） | 已完成（基础追加式落地） | 新增 `ProductDevice` / `DeviceNodeBinding` 表与兼容字段，未强行切换写入 |
-| 阶段 4 | 客户端模块化与代码质量整改 | 已完成（首轮重点清理） | 移除 `openedDeviceIds` / `vpnActive` 死状态、修复硬编码 200 MB、更新过时 README |
-| 阶段 5 | 四端 UI 与产品体验优化 | 已核对与小幅修正 | 一级导航与主题已符合 L9；移除移动端预置 `200 MB` 硬编码；真实渲染/真机待验 |
-| 阶段 6 | 最终回归验证与交付报告 | 已完成 | 自动化回归全绿；未验证平台与真机项已如实列出 |
-
-## R01～R13 追踪表
-
-| 编号 | 优先级 | 主题 | 状态 | 主要修改 | 测试证据 |
+| 编号 | 级别 | 主题 | 状态 | 修改位置 | 回归测试 |
 | --- | --- | --- | --- | --- | --- |
-| R01 | P0 | 移动登录响应字段不一致与 Android 自动接入 | 已修复 | `mobile/shared-web/app.js`：`parseAuthResponse` 严格解析 `{token, expiresAt, account}`；Android 账号页同步调用 `POST /devices/enroll` | `mobile/shared-web/tests/contracts.test.mjs` |
-| R02 | P0 | 移动端原生桥接动作与参数不一致 | 已修复 | `mobile/shared-web/app.js`：引入 `nativeBridge` 统一 `openRemoteViewer`、`openTailscaleApp`、`requestDevicesAsync`、`setExitNode(1 arg)`，注册 `window.__syremoteRefresh` | `mobile/shared-web/tests/contracts.test.mjs` |
-| R03 | P0 | Android 协助发起节点身份缺失与移动探测跳过 | 已修复 | `mobile/shared-web/app.js`：`getAndroidHelperIdentity()`；Android 调 `waitAssistTargetAsync`，iOS/PWA 逐个探测 `target.urls` | `mobile/shared-web/tests/contracts.test.mjs` |
-| R04 | P0 | 退出后旧异步结果回写与跨账号/服务隔离 | 已修复 | `mobile/shared-web/app.js`：`contextEpoch` 代次防回写、退出后允许新代次刷新、最近伙伴按服务+账号隔离、旧同步需显式启用 | `mobile/shared-web/tests/contracts.test.mjs` |
-| R05 | P0 | 本机访问与接收协助联动失败处理 | 已修复 | `src-tauri/src/lib.rs`：`toggle_host_internal` 启动失败回滚偏好/托盘并返回错误、`assist_update_config` 透传错误；`frontend/app.js`：就绪警告检查 `hostHealthy` 与 `serveHint` | `frontend/tests/contracts.test.mjs` + `cargo test --locked` |
-| R06 | P1 | 授权与实际远控会话建立反馈分离 | 已修复 | `src-tauri/src/lib.rs`：`assist_connect` 未探测可达时不再回退首个候选 URL；`frontend/app.js`：文案改为“已打开协助窗口，正在等待远控画面连接” | `cargo test --locked` |
-| R07 | P0 | 跨账号协助权限范围收敛与会话终止关联 | 部分完成（网络侧已收窄） | `headscale/hscontrol/state/assist_policy.go`：收窄为定向 `helper -> target` TCP 443/7443 + UDP 1..65535，禁止 `PortRangeAny` 与反向 TCP；**端到端会话关闭回执仍待 TailRemote 协议联调** | `TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair` |
-| R08 | P0 | 撤销重试幂等性、策略刷新与过期计数 | 已修复 | `headscale/hscontrol/syremote/service.go`：已撤销分支补刷缓存与策略、`DeleteDevice` 检查 DB/重载错误；两端 `getActiveAssistGrants()` 过滤过期项 | `go test ./hscontrol/syremote/...` + 前/移动端契约测试 |
-| R09 | P1 | 产品设备身份、绑定代次与换绑 | 基础模型已落地 | `headscale/hscontrol/syremote/models.go`、`service.go`、`hscontrol/db/db.go`：追加 `ProductDevice` 与 `DeviceNodeBinding`（代次+失效时间），`DeviceInfo` 增加可选 `deviceId`/`bindingGeneration`；换绑交互与全量切换待后续迭代 | `go test ./hscontrol/syremote/...` |
-| R10 | P1 | 中转额度统一配置与执行来源 | 部分完成（提示与状态已修正） | `src-tauri/src/lib.rs`：动态格式化 `limit_bytes` 替代硬编码 200 MB；两端区分直连/中转(估算)/未知；移动端 HTML 移除预置 `200 MB` | `frontend/tests/contracts.test.mjs` + `cargo test --locked` |
-| R11 | P1 | 设备探测并发/取消与点击时过期地址 | 已修复（点击重解析） | `frontend/app.js`：列表签名加入 `d.probe.url`；`connectToDevice` 按 ID 从最新 `state.devices` 重新取值 | `frontend/tests/contracts.test.mjs` |
-| R12 | P2 | 失去调用方的入口、死状态与过期文档 | 已清理确认项 | 移除 `openedDeviceIds`（桌面）、`vpnActive`（移动），更新 `README.md` 过时的「入网」引导 | `node --check` + 契约测试 |
-| R13 | P0 | 产品版本、锁文件与各端构建元数据一致 | 已修复 | 统一 `package-lock.json`、`src-tauri/Cargo.lock`、`mobile/ios/project.yml` 为 `0.4.0`（iOS build `400`），CI 增加版本一致性校验 | `cargo test --locked` |
+| G01 | P0 | 删除失败后已移除设备被重新绑定、重试仍残留授权缓存 | 已修复 | `headscale/hscontrol/syremote/service.go`（`DeleteDevice` 同事务写入、无论更新行数均刷新授权缓存、`ensureProductBinding` 拒绝重绑已移除产品行） | `TestService_DeleteDeviceFailureAndRetryConsistency` |
+| G02 | P0 | Android 退出账号后旧 `/devices/enroll` 仍调用原生入网 | 已修复 | `syremote/mobile/shared-web/app.js`（响应后复核 `contextEpoch` + `loggedIn`、退出调 `cancelPendingEnroll()`）、`MainActivity.kt`（新增 `cancelPendingEnroll()`） | `G02: late /devices/enroll response after logout must not invoke Android enroll` |
+| G03 | P0 | 关闭接收协助批量撤销忽略错误、已关闭重试跳过同步 | 已修复 | `headscale/hscontrol/syremote/service.go`（`UpdateAssistConfig` 同事务保存+撤销、检查 `res.Error`、关闭分支无论之前状态均同步缓存并透传错误） | `TestService_UpdateAssistConfigDisableRetriesPolicySync` |
+| G04 | P0 | Host 停止失败恢复被控偏好、`stop()` 判断失真 | 已修复 | `syremote/src-tauri/src/core/host.rs`（`try_wait`/`kill`/`wait`、检查 `status.success()`、无子进程且缺 exe 返回 true）、`src-tauri/src/lib.rs`（关闭失败不再写回 `host_enabled = true` 或恢复托盘勾选） | `stop_without_child_or_exe_reports_stopped` + `cargo test --locked` |
+| G05 | P1 | 桌面连接在目标移除与确认弹窗期间使用旧地址 | 已修复 | `syremote/frontend/app.js`（`connectToDevice` 按 ID 找不到则停止，占用确认返回后二次校验目标存在与可达 URL） | `G05: connectToDevice stops when target was removed before click`、`G05: connectToDevice re-checks target after occupied confirmAction` |
+| G06 | P1 | Android 登录后 `accountDevices` 为空，设备管理不可用 | 已修复 | `syremote/mobile/shared-web/app.js`（`refreshAndroid` 登录后同步 `/devices` 填充 `accountDevices`） | `G06: Android refresh populates accountDevices from /devices API` |
+| G07 | P1 | 协助探测丢弃占用信息、失败不刷新授权、重复申请延期 | 已修复（基础语义） | `headscale/hscontrol/syremote/service.go`（`ConnectAssist` 复用有效授权不延长期限）；`mobile/go-tailscale/account.go`（透传 `activeSessions`）；`mobile/shared-web/app.js`（使用真实 `activeSessions`）；`frontend/app.js`（失败分支刷新授权列表） | `TestService_DeleteDeviceFailureAndRetryConsistency` + 契约测试 |
+| G08 | P1 | 过期授权过滤仅在重绘时生效、缺少/无效时间被算作有效 | 已修复 | `frontend/app.js` & `mobile/shared-web/app.js`（`getActiveAssistGrants` 排除缺失/无法解析期限，新增按最近到期时间触发的定时重绘与核对） | `G08: getActiveAssistGrants excludes grants with missing or unparseable expiresAt` |
+| G09 | P1 | 新绑定列表逐节点建档、缺归属与移除态复核 | 部分完成（读路径批量只读+复核） | `headscale/hscontrol/syremote/service.go`（`ListDevices` 批量查询绑定并校验 `AccountID` 与 `RemovedAt`，拒绝重绑已移除产品）；SQLite/PostgreSQL 唯一索引与换绑代次递增待后续专项迁移 | `TestService_DeleteDeviceFailureAndRetryConsistency` |
+| G10 | P1 | 构建 CI 未执行新增契约测试 | 已修复 | `package.json`（新增 `test:contracts`，接入 `test`/`check`）、`.github/workflows/{android,ios,macos,windows}.yml` | `npm run test:contracts`（17 / 17） |
+
+## R01～R13 总体状态
+
+- **已完成（本地代码+自动化验证通过）**：R01、R02、R03、R04、R05、R06、R08、R11、R12（已确认死状态）、R13。
+- **部分实现**：
+  - **R07 跨账号协助**：Headscale 已收窄 TCP 方向与端口（443/7443），但 UDP 仍为 `1..65535`，且 TailRemote 宿主尚未完成“授权 ID → 活动会话 → 终止回执”端到端联调。
+  - **R09 设备身份与换绑**：已具备 `ProductDevice`、`DeviceNodeBinding`、批量只读校验与防重绑；仍缺唯一索引约束、显式换绑流程与 PostgreSQL 迁移测试。
+  - **R10 额度与通道**：文案与动态限额已修；桌面 `core/tailscale.rs` 与 Android `bridge.go` 底层仍用 `bool` 表达 `isDirect`，尚未改为三态（direct/relay/unknown）。
+- **待真机验证**：Windows / macOS / Android / iOS 真机安装包、VPN 授权取消与切网、双会话撤销终止时延、PostgreSQL 迁移测试。

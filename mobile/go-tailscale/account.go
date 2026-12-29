@@ -204,8 +204,9 @@ func WaitAndProbeAssistTarget(
 					cancel()
 					if pr.Reachable && pr.URL != "" {
 						b, _ := json.Marshal(map[string]any{
-							"reachable": true,
-							"url":       pr.URL,
+							"reachable":      true,
+							"url":            pr.URL,
+							"activeSessions": pr.ActiveSessions,
 						})
 						return string(b), nil
 					}

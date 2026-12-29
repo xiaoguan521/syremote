@@ -8,8 +8,9 @@
     "fetch-vendor": "node scripts/fetch-vendor.js",
     "dev": "tauri dev",
     "build": "tauri build --bundles nsis",
-    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "check": "node --check frontend/app.js && cargo test --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
+    "test:contracts": "node --test frontend/tests/contracts.test.mjs mobile/shared-web/tests/contracts.test.mjs",
+    "test": "npm run test:contracts && cargo test --locked --manifest-path src-tauri/Cargo.toml",
+    "check": "node --check frontend/app.js && node --check mobile/shared-web/app.js && npm run test:contracts && cargo test --locked --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"

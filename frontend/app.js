@@ -465,12 +465,20 @@ function applyProVisibility() {
 
 // --- Connect Action ---
 async function connectToDevice(device) {
-  // Re-resolve from latest state.devices by ID to avoid stale closure URLs (R11)
-  const latest = (device && device.id && Array.isArray(state.devices))
-    ? (state.devices.find((d) => String(d.id) === String(device.id)) || device)
-    : device;
+  // G05: Always resolve bound devices from latest state.devices; stop if removed.
+  const hasId = Boolean(device && device.id !== undefined && device.id !== null && String(device.id) !== '');
+  const resolveLatest = () => {
+    if (!hasId) return device;
+    if (!Array.isArray(state.devices)) return null;
+    return state.devices.find((d) => String(d.id) === String(device.id)) || null;
+  };
+  let latest = resolveLatest();
+  if (!latest) {
+    showToast('设备已不在当前列表中，请刷新后重试');
+    return;
+  }
   if (!isDeviceControllable(latest)) {
-    showToast(latest && latest.online ? '暂时连不上这台电脑，请检查对方是否允许远程控制' : '设备当前离线');
+    showToast(latest.online ? '暂时连不上这台电脑，请检查对方是否允许远程控制' : '设备当前离线');
     return;
   }
   const key = latest.id || latest.probe.url;
@@ -484,6 +492,12 @@ async function connectToDevice(device) {
       : `检测到 ${devName} 当前存在远控会话。继续连接可能会共享画面和键鼠操作。`;
     const ok = await confirmAction('这台电脑有人在用', desc, '继续连接', '取消', false);
     if (!ok) return;
+    // Re-check target existence and latest reachable URL after dialog wait.
+    latest = resolveLatest();
+    if (!latest || !isDeviceControllable(latest)) {
+      showToast('目标状态已变化，已取消连接');
+      return;
+    }
   }
 
   state.connectingIds.add(key);
@@ -1046,11 +1060,27 @@ function setAssistMode(mode) {
 function getActiveAssistGrants(list) {
   const now = Date.now();
   return (Array.isArray(list) ? list : []).filter((g) => {
-    if (!g) return false;
-    if (!g.expiresAt) return true;
+    if (!g || !g.expiresAt) return false;
     const ts = Date.parse(g.expiresAt);
-    return !Number.isFinite(ts) || ts > now;
+    return Number.isFinite(ts) && ts > now;
   });
+}
+
+let desktopAssistExpiryTimer = null;
+function scheduleDesktopAssistExpiry(grants) {
+  if (desktopAssistExpiryTimer) {
+    clearTimeout(desktopAssistExpiryTimer);
+    desktopAssistExpiryTimer = null;
+  }
+  if (!grants.length) return;
+  const now = Date.now();
+  const nextExpiry = Math.min(...grants.map((g) => Date.parse(g.expiresAt)));
+  const delay = Math.min(60 * 60 * 1000, Math.max(250, nextExpiry - now + 50));
+  desktopAssistExpiryTimer = setTimeout(() => {
+    desktopAssistExpiryTimer = null;
+    renderAssistView();
+    if (state.account && state.account.loggedIn) loadAssistSelf(true);
+  }, delay);
 }
 
 function renderAssistView() {
@@ -1058,6 +1088,10 @@ function renderAssistView() {
   $('assist-login-gate').hidden = loggedIn;
   $('assist-workspace').hidden = !loggedIn;
   if (!loggedIn) {
+    if (desktopAssistExpiryTimer) {
+      clearTimeout(desktopAssistExpiryTimer);
+      desktopAssistExpiryTimer = null;
+    }
     $('assist-grants-card').hidden = true;
     $('sidebar-assist-badge').classList.add('hidden');
     return;
@@ -1065,6 +1099,7 @@ function renderAssistView() {
 
   const selfInfo = state.assistSelf;
   const grants = getActiveAssistGrants(selfInfo && selfInfo.activeGrants);
+  scheduleDesktopAssistExpiry(grants);
   const badge = $('sidebar-assist-badge');
   badge.textContent = String(grants.length);
   badge.classList.toggle('hidden', grants.length <= 0);
@@ -1703,6 +1738,8 @@ function setupEvents() {
       errEl.textContent = stripErrorPrefix(err) || '验证码错误，请重试';
       errEl.hidden = false;
       inp.select();
+      // G07: Refresh grants on failure so a newly created grant remains visible and revocable.
+      await loadAssistSelf(true);
     } finally {
       btn.disabled = false;
       btn.textContent = '连接';

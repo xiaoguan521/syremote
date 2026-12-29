@@ -40,7 +40,9 @@ jobs:
           gradle-version: "8.11.1"
 
       - name: Mobile web syntax check
-        run: node --check mobile/shared-web/app.js
+        run: |
+          node --check mobile/shared-web/app.js
+          node --test mobile/shared-web/tests/contracts.test.mjs
 
       - name: Go Tailscale bridge unit tests
         working-directory: mobile/go-tailscale

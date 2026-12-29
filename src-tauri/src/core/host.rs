@@ -144,37 +144,53 @@ impl HostManager {
 
     pub fn stop(&mut self, force: bool) -> bool {
         if !force && !self.started_by_us {
-            return false;
+            return true;
         }
         let mut stopped = false;
 
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            stopped = true;
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    stopped = true;
+                }
+                Ok(None) => {
+                    let kill_ok = child.kill().is_ok();
+                    let wait_ok = child.wait().is_ok();
+                    stopped = kill_ok && wait_ok;
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    stopped = child.wait().is_ok();
+                }
+            }
         }
 
         // Fallback cleanup for any pre-existing detached TailRemote tray instance.
-        if force && !stopped && self.host_exe.is_file() {
-            let mut cmd = Command::new(&self.host_exe);
-            cmd.arg("stop")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(parent) = self.host_exe.parent() {
-                cmd.current_dir(parent);
-            }
-            for (k, v) in &self.extra_env {
-                cmd.env(k, v);
-            }
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            if cmd.status().is_ok() {
+        if force && !stopped {
+            if !self.host_exe.is_file() {
+                // No managed child and no bundled executable to stop.
                 stopped = true;
+            } else {
+                let mut cmd = Command::new(&self.host_exe);
+                cmd.arg("stop")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if let Some(parent) = self.host_exe.parent() {
+                    cmd.current_dir(parent);
+                }
+                for (k, v) in &self.extra_env {
+                    cmd.env(k, v);
+                }
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                stopped = matches!(cmd.status(), Ok(st) if st.success());
             }
         }
 
-        self.started_by_us = false;
+        if stopped {
+            self.started_by_us = false;
+        }
         stopped
     }
 }
@@ -190,6 +206,16 @@ pub async fn host_health_check(timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::host_launch_args;
+
+    #[test]
+    fn stop_without_child_or_exe_reports_stopped() {
+        let mut mgr = super::HostManager::new(
+            std::path::PathBuf::from("/nonexistent/tailremote-host-missing"),
+            std::collections::HashMap::new(),
+            None,
+        );
+        assert!(mgr.stop(true));
+    }
 
     #[test]
     fn launch_args_match_embedded_host_mode() {

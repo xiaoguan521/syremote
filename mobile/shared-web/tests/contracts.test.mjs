@@ -495,3 +495,109 @@ test('R04: legacy iOS Headscale sync remains compatible on cold start but pauses
   assert.equal(fetchCalls, 1, 'explicit logout must not trigger legacy Headscale sync fallback');
 });
 
+test('G02: late /devices/enroll response after logout must not invoke Android enroll', async () => {
+  let pendingEnrollResolve = null;
+  let enrollCalls = 0;
+  let h;
+
+  const androidBridge = {
+    getDevicesJSON: () => JSON.stringify({
+      ok: true,
+      vpnActive: true,
+      status: { selfNode: { id: '42', publicKey: 'nodekey:self42', hostName: 'pixel' } },
+      devices: [],
+      config: {},
+    }),
+    accountApiAsync: (reqId, _method, _serverUrl, apiPath) => {
+      if (apiPath === '/devices/enroll') {
+        pendingEnrollResolve = () => {
+          h.window.__syremoteNativeResolve(reqId, true, {
+            ok: true,
+            status: 200,
+            data: { loginServer: 'https://hs.example.test', authKey: 'hskey-late-123' },
+          });
+        };
+        return;
+      }
+      queueMicrotask(() => h.window.__syremoteNativeResolve(reqId, true, { ok: true, status: 200, data: { devices: [], grants: [] } }));
+    },
+    enroll: () => { enrollCalls += 1; },
+  };
+
+  h = createHarness({
+    platform: 'android',
+    androidBridge,
+    initialStorage: {
+      'syremote-mobile-account-v1': JSON.stringify({
+        loggedIn: true,
+        serverUrl: 'https://ctrl.example.test',
+        token: 'tok-1',
+        username: 'alice',
+        plan: 'free',
+      }),
+    },
+  });
+
+  await flush();
+  h.getEl('btn-mobile-account-enroll').click();
+  await flush();
+  assert.ok(pendingEnrollResolve, '/devices/enroll should be in flight');
+
+  h.eval(`confirmAction = async () => true`);
+  h.getEl('btn-mobile-account-logout').click();
+  await flush();
+  assert.equal(h.eval('state.account.loggedIn'), false);
+
+  // Release stale enroll credentials after logout
+  pendingEnrollResolve();
+  await flush();
+
+  assert.equal(enrollCalls, 0, 'late enroll response after logout must NOT call native enroll');
+});
+
+test('G06: Android refresh populates accountDevices from /devices API', async () => {
+  let h;
+  const androidBridge = {
+    getDevicesJSON: () => JSON.stringify({
+      ok: true,
+      vpnActive: true,
+      status: { selfNode: { id: '42', publicKey: 'nodekey:self42', hostName: 'pixel' } },
+      devices: [{ id: '101', hostName: 'office-pc', dnsName: 'office.example.test', online: true, probe: { reachable: true, url: 'https://office.example.test' } }],
+      config: {},
+    }),
+    accountApiAsync: (reqId, _method, _serverUrl, apiPath) => {
+      if (apiPath === '/devices') {
+        queueMicrotask(() => {
+          h.window.__syremoteNativeResolve(reqId, true, {
+            ok: true,
+            status: 200,
+            data: {
+              devices: [{ id: 101, hostname: 'office-pc', dnsName: 'office.example.test', online: true }],
+            },
+          });
+        });
+        return;
+      }
+      queueMicrotask(() => h.window.__syremoteNativeResolve(reqId, true, { ok: true, status: 200, data: { grants: [] } }));
+    },
+  };
+
+  h = createHarness({
+    platform: 'android',
+    androidBridge,
+    initialStorage: {
+      'syremote-mobile-account-v1': JSON.stringify({
+        loggedIn: true,
+        serverUrl: 'https://ctrl.example.test',
+        token: 'tok-1',
+        username: 'alice',
+        plan: 'free',
+      }),
+    },
+  });
+
+  await flush();
+  assert.equal(h.eval('state.devices.length'), 1);
+  assert.equal(h.eval('state.accountDevices.length'), 1, 'Android refresh must populate accountDevices for owned device management');
+});
+

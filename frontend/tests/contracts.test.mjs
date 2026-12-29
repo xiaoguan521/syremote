@@ -193,3 +193,41 @@ test('R11: connectToDevice re-resolves latest probe URL from state.devices', asy
   await h.eval(`connectToDevice({ id: 'n1', hostName: 'office', online: true, probe: { reachable: true, url: 'https://office.example.test:443', activeSessions: 0 } })`);
   assert.deepEqual(openedUrls, ['https://office.example.test:7443']);
 });
+
+test('G05: connectToDevice stops when target was removed before click', async () => {
+  const openedUrls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'open_device') openedUrls.push(args.rawUrl);
+    return { opened: true };
+  });
+  h.eval(`state.devices = [];`);
+  await h.eval(`connectToDevice({ id: 'n-gone', hostName: 'gone-pc', online: true, probe: { reachable: true, url: 'https://gone.example.test:443', activeSessions: 0 } })`);
+  assert.equal(openedUrls.length, 0, 'must not open removed device using stale closure object');
+});
+
+test('G05: connectToDevice re-checks target after occupied confirmAction', async () => {
+  const openedUrls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'open_device') openedUrls.push(args.rawUrl);
+    return { opened: true };
+  });
+  h.eval(`
+    state.devices = [{ id: 'n-busy', hostName: 'busy-pc', online: true, probe: { reachable: true, url: 'https://busy.example.test:443', activeSessions: 1 } }];
+    confirmAction = async () => {
+      state.devices = [];
+      return true;
+    };
+  `);
+  await h.eval(`connectToDevice({ id: 'n-busy', hostName: 'busy-pc', online: true, probe: { reachable: true, url: 'https://busy.example.test:443', activeSessions: 1 } })`);
+  assert.equal(openedUrls.length, 0, 'must not open target removed while confirm dialog was open');
+});
+
+test('G08: getActiveAssistGrants excludes grants with missing or unparseable expiresAt', () => {
+  const h = createDesktopHarness();
+  const count = h.eval(`getActiveAssistGrants([
+    { id: 1 },
+    { id: 2, expiresAt: 'invalid-date' },
+    { id: 3, expiresAt: '2099-01-01T00:00:00Z' },
+  ]).length`);
+  assert.equal(count, 1);
+});

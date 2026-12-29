@@ -35,7 +35,9 @@ jobs:
         with:
           workspaces: src-tauri
       - name: Frontend syntax check
-        run: node --check frontend/app.js
+        run: |
+          node --check frontend/app.js
+          node --test frontend/tests/contracts.test.mjs
       - name: Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Rust clippy

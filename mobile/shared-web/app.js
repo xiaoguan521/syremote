@@ -179,11 +179,28 @@ function parseAuthResponse(data) {
 function getActiveAssistGrants(list = state.assistGrants) {
   const now = Date.now();
   return (Array.isArray(list) ? list : []).filter((g) => {
-    if (!g) return false;
-    if (!g.expiresAt) return true;
+    if (!g || !g.expiresAt) return false;
     const ts = Date.parse(g.expiresAt);
-    return !Number.isFinite(ts) || ts > now;
+    return Number.isFinite(ts) && ts > now;
   });
+}
+
+let assistExpiryTimer = null;
+function scheduleAssistGrantExpiry(list = state.assistGrants) {
+  if (assistExpiryTimer) {
+    clearTimeout(assistExpiryTimer);
+    assistExpiryTimer = null;
+  }
+  const active = getActiveAssistGrants(list);
+  if (!active.length) return;
+  const now = Date.now();
+  const nextExpiry = Math.min(...active.map((g) => Date.parse(g.expiresAt)));
+  const delay = Math.min(60 * 60 * 1000, Math.max(250, nextExpiry - now + 50));
+  assistExpiryTimer = setTimeout(() => {
+    assistExpiryTimer = null;
+    renderAssistTab();
+    if (state.account.loggedIn) loadAssistGrants();
+  }, delay);
 }
 
 function getRecentPartnersKey() {
@@ -772,6 +789,23 @@ async function refreshAndroid(epoch = state.contextEpoch) {
 
   state.devices = Array.isArray(res.devices) ? res.devices : [];
   renderDevices();
+
+  // G06: Also sync account device directory on Android so owned device actions work.
+  if (state.account.loggedIn) {
+    try {
+      const data = await callSyRemoteAPI('GET', '/devices');
+      if (epoch !== state.contextEpoch) return;
+      if (Array.isArray(data.devices)) {
+        state.accountDevices = data.devices;
+        state.account.devicesCount = data.devices.length;
+        renderAccountCard();
+        renderDevices();
+      }
+    } catch (err) {
+      if (epoch !== state.contextEpoch) return;
+      console.warn('android account /devices sync failed:', err);
+    }
+  }
 }
 
 async function probeHostOnIOSOrPWA(host) {
@@ -982,6 +1016,7 @@ function renderAssistTab() {
   updateIOSHelperNodeUI();
 
   const grants = getActiveAssistGrants();
+  scheduleAssistGrantExpiry(grants);
   $('assist-tab-badge').hidden = grants.length === 0;
   $('mobile-assist-grants-card').hidden = grants.length === 0;
   $('mobile-assist-grants-count').textContent = `${grants.length} 项`;
@@ -1307,15 +1342,20 @@ function setupEvents() {
   $('btn-mobile-account-enroll').addEventListener('click', async () => {
     if (platform === 'android' && state.account.loggedIn) {
       const btn = $('btn-mobile-account-enroll');
+      if (btn.disabled) return;
+      const epoch = state.contextEpoch;
       btn.disabled = true;
       try {
         const res = await callSyRemoteAPI('POST', '/devices/enroll');
+        // G02: Discard stale enroll credentials if user logged out or switched context.
+        if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
         if (!res || !res.loginServer || !res.authKey) {
           throw new Error('服务器未返回有效的入网凭据');
         }
         window.SyRemoteAndroid.enroll(res.loginServer, res.authKey, '');
         showToast('正在接入网络，请确认系统 VPN 授权');
       } catch (err) {
+        if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
         showToast(`接入失败: ${err.message || err}`);
       } finally {
         btn.disabled = false;
@@ -1328,6 +1368,13 @@ function setupEvents() {
     const ok = await confirmAction('退出账号？', '退出后将清除本机账号登录状态。', '退出账号', '取消', true);
     if (!ok) return;
     bumpContextEpoch();
+    if (platform === 'android' && window.SyRemoteAndroid && typeof window.SyRemoteAndroid.cancelPendingEnroll === 'function') {
+      try { window.SyRemoteAndroid.cancelPendingEnroll(); } catch { /* ignore */ }
+    }
+    if (assistExpiryTimer) {
+      clearTimeout(assistExpiryTimer);
+      assistExpiryTimer = null;
+    }
     state.loggedOutThisSession = true;
     state.account = { loggedIn: false, serverUrl: state.account.serverUrl, token: '', expiresAt: '', plan: 'free', devicesCount: 0 };
     state.accountDevices = [];
@@ -1428,10 +1475,13 @@ function setupEvents() {
         return;
       }
       showToast('已获授权，正在打开控制画面');
+      const sessions = Number.isFinite(Number(probeResult.activeSessions))
+        ? Number(probeResult.activeSessions)
+        : 0;
       await connectDevice({
         hostName: target.givenName || target.name || '远程协助',
         online: true,
-        probe: { reachable: true, url: probeResult.url, activeSessions: 0 },
+        probe: { reachable: true, url: probeResult.url, activeSessions: sessions },
       });
     } catch (err) {
       if (epoch !== state.contextEpoch) return;
