@@ -30,6 +30,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Verify iOS version matches package.json
+        run: |
+          set -euo pipefail
+          PKG_VER=$(node -p "require('./package.json').version")
+          IOS_VER=$(grep -E 'MARKETING_VERSION:' mobile/ios/project.yml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          test "$PKG_VER" = "$IOS_VER" || (echo "Version mismatch: package.json=$PKG_VER project.yml=$IOS_VER" && exit 1)
+
       - name: Generate Xcode project and build unsigned iOS app
         working-directory: mobile/ios
         run: |

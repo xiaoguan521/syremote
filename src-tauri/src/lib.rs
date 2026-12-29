@@ -848,11 +848,42 @@ impl AppState {
         self.sync_tray_host_checked(enabled);
 
         if enabled {
-            let _ = self.start_host_attached();
+            let host_res = self.start_host_attached();
+            if !host_res.ok {
+                let rollback = {
+                    let mut cfg = self.config.lock().unwrap();
+                    cfg.host_enabled = false;
+                    cfg.save(&self.paths.config_file).ok()
+                };
+                if let Some(rb) = rollback {
+                    *self.config.lock().unwrap() = rb;
+                }
+                self.sync_tray_host_checked(false);
+                let _ = app.emit("syremote:trigger-refresh", ());
+                let msg = if host_res.reason.trim().is_empty() {
+                    "启动本机远控服务失败".to_string()
+                } else {
+                    host_res.reason
+                };
+                return Err(format!("开启本机访问失败：{msg}"));
+            }
             self.ensure_serve().await;
         } else {
             self.stop_serve().await;
-            let _ = self.host.lock().unwrap().stop(true);
+            let stop_ok = self.host.lock().unwrap().stop(true);
+            if !stop_ok {
+                let rollback = {
+                    let mut cfg = self.config.lock().unwrap();
+                    cfg.host_enabled = true;
+                    cfg.save(&self.paths.config_file).ok()
+                };
+                if let Some(rb) = rollback {
+                    *self.config.lock().unwrap() = rb;
+                }
+                self.sync_tray_host_checked(true);
+                let _ = app.emit("syremote:trigger-refresh", ());
+                return Err("关闭本机访问时停止远控服务失败，已保留开启状态，请手动检查后台进程".to_string());
+            }
         }
 
         let _ = app.emit("syremote:trigger-refresh", ());
@@ -1097,8 +1128,12 @@ impl AppState {
         raw_url: &str,
         #[cfg_attr(target_os = "windows", allow(unused_variables))] title: Option<&str>,
     ) -> Result<OpenDeviceResult, String> {
-        if self.quota.lock().unwrap().snapshot().expired {
-            return Err("中转流量已达 200 MB 上限，本机已失效，请重新申请预授权 Key 入网".into());
+        let quota_snap = self.quota.lock().unwrap().snapshot();
+        if quota_snap.expired {
+            let limit_mb = (quota_snap.limit_bytes as f64) / (1024.0 * 1024.0);
+            return Err(format!(
+                "中转流量已达 {limit_mb:.0} MB 上限，本机已失效，请重新申请预授权 Key 入网"
+            ));
         }
 
         let known = self.known_peer_hosts.lock().unwrap().clone();
@@ -1650,15 +1685,23 @@ async fn assist_update_config(
     if assist_enabled == Some(true) {
         let host_on = state.config.lock().unwrap().host_enabled;
         if !host_on {
-            let _ = state.toggle_host_internal(&app, true).await;
+            state.toggle_host_internal(&app, true).await?;
         } else {
-            let _ = state.start_host_attached();
+            let host_res = state.start_host_attached();
+            if !host_res.ok {
+                let msg = if host_res.reason.trim().is_empty() {
+                    "本机远控服务未就绪".to_string()
+                } else {
+                    host_res.reason
+                };
+                return Err(format!("已更新协助设置，但本机远控服务启动失败：{msg}"));
+            }
             state.ensure_serve().await;
         }
     } else if assist_enabled == Some(false) && close_host == Some(true) {
         let host_on = state.config.lock().unwrap().host_enabled;
         if host_on {
-            let _ = state.toggle_host_internal(&app, false).await;
+            state.toggle_host_internal(&app, false).await?;
         }
     }
 
@@ -1710,16 +1753,6 @@ async fn assist_connect(
     }
 
     let mut chosen_url: Option<String> = None;
-    let candidate_urls: Vec<String> = if !conn.target.urls.is_empty() {
-        conn.target.urls.clone()
-    } else if !target_dns.is_empty() {
-        vec![
-            format!("https://{target_dns}"),
-            format!("https://{target_dns}:7443"),
-        ]
-    } else {
-        Vec::new()
-    };
 
     for _ in 0..10 {
         if let Ok(raw) = state.fetch_status_raw(Duration::from_secs(2)).await {
@@ -1745,9 +1778,12 @@ async fn assist_connect(
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 
-    let final_url = chosen_url
-        .or_else(|| candidate_urls.first().cloned())
-        .ok_or_else(|| "协助通道已建立，但未获取到对方远程桌面地址".to_string())?;
+    let final_url = chosen_url.ok_or_else(|| {
+        format!(
+            "已获临时授权（#{}），但目标「{}」暂不可达，请稍后重试或在「远程协助」中结束授权",
+            conn.grant_id, target_label
+        )
+    })?;
 
     let opened = state
         .open_device_internal(&app, &final_url, Some(&format!("协助 · {target_label}")))

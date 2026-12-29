@@ -11,7 +11,7 @@ const THEME_KEY = 'syremote-mobile-theme';
 const SAVED_HOSTS_KEY = 'syremote-ios-hosts';
 const HS_SYNC_KEY = 'syremote-ios-hs-sync';
 const ACCOUNT_KEY = 'syremote-mobile-account-v1';
-const RECENT_PARTNERS_KEY = 'syremote-mobile-recent-partners-v1';
+const RECENT_PARTNERS_KEY_V2_PREFIX = 'syremote-mobile-recent-partners-v2:';
 const IOS_HELPER_NODE_KEY = 'syremote-ios-helper-node-id';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -77,11 +77,12 @@ function callAndroidAsync(methodName, ...args) {
 }
 
 const state = {
+  contextEpoch: 1,
+  activeRefreshEpoch: 0,
   devices: [],
   selfNode: null,
   config: {},
   quota: null,
-  vpnActive: false,
   vpnRunning: false,
   vpnBusy: false,
   refreshing: false,
@@ -92,10 +93,12 @@ const state = {
   meSub: null,
   editAuthServer: false,
   confirmOpen: false,
+  loggedOutThisSession: false,
   account: {
     loggedIn: false,
     serverUrl: '',
     token: '',
+    expiresAt: '',
     username: '',
     displayName: '',
     plan: 'free',
@@ -109,6 +112,102 @@ const state = {
   assistTargetPartnerId: '',
   pendingAssistAfterNodePick: false,
 };
+
+// Thin adapter aligning shared web actions with real Android/iOS native bridge contracts (R02)
+const nativeBridge = {
+  openRemoteViewer(url, title) {
+    if (platform === 'android') {
+      if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.openRemoteViewer === 'function') {
+        window.SyRemoteAndroid.openRemoteViewer(url, title);
+        return Promise.resolve({ opened: true });
+      }
+      return Promise.reject(new Error('当前 Android 客户端缺少原生远控查看器'));
+    }
+    if (platform === 'ios') {
+      return callIOS('openRemoteViewer', { url, title });
+    }
+    window.open(url, '_blank', 'noopener');
+    return Promise.resolve({ opened: true, external: true });
+  },
+  openTailscaleApp() {
+    if (platform === 'ios') {
+      return callIOS('openTailscaleApp');
+    }
+    return Promise.reject(new Error('当前平台不支持唤起外部 Tailscale'));
+  },
+  requestDevicesAsync() {
+    if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.requestDevicesAsync === 'function') {
+      return callAndroidAsync('requestDevicesAsync').then((raw) => (typeof raw === 'string' ? JSON.parse(raw || '{}') : raw));
+    }
+    return Promise.resolve(JSON.parse(window.SyRemoteAndroid.getDevicesJSON() || '{}'));
+  },
+  waitAssistTargetAsync(targetNodeId, targetDnsName, fallbackUrl) {
+    if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.waitAssistTargetAsync === 'function') {
+      return callAndroidAsync('waitAssistTargetAsync', String(targetNodeId || ''), String(targetDnsName || ''), String(fallbackUrl || ''))
+        .then((raw) => (typeof raw === 'string' ? JSON.parse(raw || '{}') : raw));
+    }
+    return Promise.resolve({ reachable: false, url: fallbackUrl || '' });
+  },
+  setExitNode(target) {
+    if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.setExitNode === 'function') {
+      window.SyRemoteAndroid.setExitNode(String(target || ''));
+    }
+  },
+};
+
+function parseAuthResponse(data) {
+  if (!data || typeof data !== 'object') {
+    throw new Error('登录响应格式无效');
+  }
+  const token = typeof data.token === 'string' ? data.token.trim() : '';
+  const account = data.account && typeof data.account === 'object' ? data.account : null;
+  if (!token || !account || typeof account.username !== 'string' || !account.username.trim()) {
+    throw new Error('服务器返回缺少必要的账号凭据字段');
+  }
+  return {
+    token,
+    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+    username: account.username.trim(),
+    displayName: (account.displayName || account.username).trim(),
+    plan: account.plan || 'free',
+    isAdmin: Boolean(account.isAdmin),
+    headscaleUserId: Number(account.headscaleUserId) || 0,
+    devicesCount: Number(account.devicesCount) || 0,
+  };
+}
+
+function getActiveAssistGrants(list = state.assistGrants) {
+  const now = Date.now();
+  return (Array.isArray(list) ? list : []).filter((g) => {
+    if (!g) return false;
+    if (!g.expiresAt) return true;
+    const ts = Date.parse(g.expiresAt);
+    return !Number.isFinite(ts) || ts > now;
+  });
+}
+
+function getRecentPartnersKey() {
+  const server = (state.account && state.account.serverUrl || '').trim().toLowerCase();
+  const user = (state.account && state.account.username || '').trim().toLowerCase();
+  if (!server || !user) return `${RECENT_PARTNERS_KEY_V2_PREFIX}local`;
+  return `${RECENT_PARTNERS_KEY_V2_PREFIX}${server}::${user}`;
+}
+
+function getAndroidHelperIdentity() {
+  const self = state.selfNode;
+  if (!self) return null;
+  const pubKey = String(self.publicKey || '').trim();
+  const idNum = Number(self.id);
+  const payload = {};
+  if (Number.isFinite(idNum) && idNum > 0) payload.helperNodeId = idNum;
+  if (pubKey) payload.helperNodeKey = pubKey;
+  return Object.keys(payload).length > 0 ? payload : null;
+}
+
+function bumpContextEpoch() {
+  state.contextEpoch += 1;
+  return state.contextEpoch;
+}
 
 function isProEnabled() {
   return Boolean(state.account && state.account.loggedIn && state.account.plan === 'pro');
@@ -330,12 +429,12 @@ function saveAccount() {
 }
 function loadRecentPartners() {
   try {
-    const arr = JSON.parse(localStorage.getItem(RECENT_PARTNERS_KEY) || '[]');
+    const arr = JSON.parse(localStorage.getItem(getRecentPartnersKey()) || '[]');
     return Array.isArray(arr) ? arr : [];
   } catch { return []; }
 }
 function saveRecentPartners(list) {
-  try { localStorage.setItem(RECENT_PARTNERS_KEY, JSON.stringify(list.slice(0, 10))); } catch { /* ignore */ }
+  try { localStorage.setItem(getRecentPartnersKey(), JSON.stringify(list.slice(0, 10))); } catch { /* ignore */ }
 }
 function addRecentPartner(partnerId, label) {
   const clean = String(partnerId || '').replace(/\D/g, '');
@@ -447,12 +546,10 @@ async function connectDevice(device) {
   }
   const url = device.probe.url;
   const title = device.hostName || '远程桌面';
-  if (platform === 'android' && window.SyRemoteAndroid && typeof window.SyRemoteAndroid.openRemote === 'function') {
-    window.SyRemoteAndroid.openRemote(url, title);
-  } else if (platform === 'ios') {
-    callIOS('openRemote', { url, title }).catch((err) => showToast(`打开失败: ${err.message}`));
-  } else {
-    window.open(url, '_blank', 'noopener');
+  try {
+    await nativeBridge.openRemoteViewer(url, title);
+  } catch (err) {
+    showToast(`打开失败: ${err.message || err}`);
   }
 }
 
@@ -496,11 +593,15 @@ function createDeviceRow(device) {
   } else if (device.isDirect === false) {
     status.className = 'device-status';
     dot.className = 'status-dot dot-green';
-    stText.textContent = '中转 · 计入额度';
-  } else {
+    stText.textContent = '中转 · 估算';
+  } else if (device.isDirect === true) {
     status.className = 'device-status';
     dot.className = 'status-dot dot-green';
     stText.textContent = '可连接';
+  } else {
+    status.className = 'device-status';
+    dot.className = 'status-dot dot-green';
+    stText.textContent = '可连接 · 通道未知';
   }
   status.append(dot, stText);
   info.append(name, status);
@@ -633,17 +734,14 @@ function openDetailSheet(device) {
 
 // --- Platform Refresh ---
 function callAndroidDevicesAsync() {
-  if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.getDevicesAsync === 'function') {
-    return callAndroidAsync('getDevicesAsync').then((raw) => (typeof raw === 'string' ? JSON.parse(raw || '{}') : raw));
-  }
-  return Promise.resolve(JSON.parse(window.SyRemoteAndroid.getDevicesJSON() || '{}'));
+  return nativeBridge.requestDevicesAsync();
 }
 
-async function refreshAndroid() {
+async function refreshAndroid(epoch = state.contextEpoch) {
   const res = (await callAndroidDevicesAsync()) || {};
+  if (epoch !== state.contextEpoch) return;
   state.config = res.config || {};
   state.quota = res.quota || null;
-  state.vpnActive = Boolean(res.vpnActive);
   state.vpnRunning = Boolean(res.ok);
 
   if (state.quota) {
@@ -685,7 +783,7 @@ async function probeHostOnIOSOrPWA(host) {
   return { reachable: true, url };
 }
 
-async function refreshIOSOrPWA() {
+async function refreshIOSOrPWA(epoch = state.contextEpoch) {
   const saved = loadSavedHosts();
   const hsCfg = loadHsSyncConfig();
   let synced = [];
@@ -693,6 +791,7 @@ async function refreshIOSOrPWA() {
   if (state.account.loggedIn) {
     try {
       const data = await callSyRemoteAPI('GET', '/devices');
+      if (epoch !== state.contextEpoch) return;
       if (Array.isArray(data.devices)) {
         state.accountDevices = data.devices;
         state.account.devicesCount = data.devices.length;
@@ -709,13 +808,16 @@ async function refreshIOSOrPWA() {
         }));
       }
     } catch (err) {
+      if (epoch !== state.contextEpoch) return;
       console.warn('account /devices sync failed:', err);
     }
-  } else if (platform === 'ios' && hsCfg.serverUrl && hsCfg.apiKey) {
+  } else if (platform === 'ios' && !state.loggedOutThisSession && hsCfg.enabled !== false && hsCfg.serverUrl && hsCfg.apiKey) {
     try {
       const nodes = await callIOS('fetchHeadscaleNodes', hsCfg);
+      if (epoch !== state.contextEpoch) return;
       if (Array.isArray(nodes)) synced = nodes;
     } catch (err) {
+      if (epoch !== state.contextEpoch) return;
       $('ios-sync-feedback').textContent = `同步失败: ${err.message}`;
     }
   }
@@ -761,6 +863,7 @@ async function refreshIOSOrPWA() {
     };
   }));
 
+  if (epoch !== state.contextEpoch) return;
   state.devices = probed;
   const count = probed.filter(isDeviceControllable).length;
   $('status-dot').className = `status-dot ${count > 0 ? 'dot-green' : 'dot-yellow'}`;
@@ -770,20 +873,25 @@ async function refreshIOSOrPWA() {
 }
 
 async function refresh(manual = false) {
-  if (state.refreshing) return;
+  const epoch = state.contextEpoch;
+  if (state.refreshing && state.activeRefreshEpoch === epoch) return;
   state.refreshing = true;
+  state.activeRefreshEpoch = epoch;
   const icon = $('refresh-icon');
   if (manual && icon) icon.classList.add('spinning');
   try {
-    if (platform === 'android') await refreshAndroid();
-    else await refreshIOSOrPWA();
+    if (platform === 'android') await refreshAndroid(epoch);
+    else await refreshIOSOrPWA(epoch);
   } catch (err) {
+    if (epoch !== state.contextEpoch) return;
     console.error('refresh error:', err);
     $('status-dot').className = 'status-dot dot-red';
     $('status-text').textContent = '异常';
   } finally {
-    state.refreshing = false;
-    if (icon) icon.classList.remove('spinning');
+    if (state.activeRefreshEpoch === epoch) {
+      state.refreshing = false;
+      if (icon) icon.classList.remove('spinning');
+    }
   }
 }
 
@@ -873,7 +981,7 @@ function renderAssistTab() {
   }
   updateIOSHelperNodeUI();
 
-  const grants = Array.isArray(state.assistGrants) ? state.assistGrants : [];
+  const grants = getActiveAssistGrants();
   $('assist-tab-badge').hidden = grants.length === 0;
   $('mobile-assist-grants-card').hidden = grants.length === 0;
   $('mobile-assist-grants-count').textContent = `${grants.length} 项`;
@@ -947,9 +1055,11 @@ function renderAssistTab() {
 
 async function loadAssistGrants() {
   if (!state.account.loggedIn) return;
+  const epoch = state.contextEpoch;
   try {
     const data = await callSyRemoteAPI('GET', '/assist/grants');
-    state.assistGrants = Array.isArray(data.grants) ? data.grants : [];
+    if (epoch !== state.contextEpoch) return;
+    state.assistGrants = getActiveAssistGrants(data.grants);
     renderAssistTab();
   } catch { /* ignore */ }
 }
@@ -1085,7 +1195,9 @@ function setupEvents() {
   });
 
   $('btn-open-tailscale').addEventListener('click', () => {
-    if (platform === 'ios') callIOS('openTailscale').catch(() => {});
+    if (platform === 'ios') {
+      nativeBridge.openTailscaleApp().catch((err) => showToast(`打开 Tailscale 失败: ${err.message || err}`));
+    }
   });
   $('btn-ios-recheck').addEventListener('click', () => {
     switchTab('tab-devices');
@@ -1116,9 +1228,11 @@ function setupEvents() {
     setTimeout(() => refresh(true), 1500);
   });
 
-  // Legacy Headscale API Key Sync (iOS)
+  // Legacy Headscale API Key Sync (iOS) — preserves existing configs while honoring explicit disable/logout
   $('btn-save-hs-sync').addEventListener('click', () => {
+    state.loggedOutThisSession = false;
     saveHsSyncConfig({
+      enabled: true,
       serverUrl: $('ios-hs-url').value.trim(),
       apiKey: $('ios-hs-apikey').value.trim(),
       magicDnsSuffix: $('ios-hs-domain').value.trim(),
@@ -1165,17 +1279,16 @@ function setupEvents() {
       const path = state.authMode === 'register' ? '/auth/register' : '/auth/login';
       const body = state.authMode === 'register' ? { username, password, displayName, inviteCode } : { username, password };
       const data = await callSyRemoteAPI('POST', path, body, serverUrl);
+      const parsed = parseAuthResponse(data);
+      bumpContextEpoch();
+      state.loggedOutThisSession = false;
       state.account = {
         loggedIn: true,
         serverUrl,
-        token: data.token,
-        username: data.user.username,
-        displayName: data.user.displayName || data.user.username,
-        plan: data.user.plan || 'free',
-        isAdmin: Boolean(data.user.isAdmin),
-        headscaleUserId: Number(data.user.headscaleUserId) || 0,
-        devicesCount: 0,
+        ...parsed,
       };
+      state.accountDevices = [];
+      state.assistGrants = [];
       try { localStorage.removeItem(IOS_HELPER_NODE_KEY); } catch { /* reset on account switch */ }
       saveAccount();
       $('mobile-auth-password').value = '';
@@ -1191,16 +1304,39 @@ function setupEvents() {
     }
   });
 
-  $('btn-mobile-account-enroll').addEventListener('click', () => refresh(true));
+  $('btn-mobile-account-enroll').addEventListener('click', async () => {
+    if (platform === 'android' && state.account.loggedIn) {
+      const btn = $('btn-mobile-account-enroll');
+      btn.disabled = true;
+      try {
+        const res = await callSyRemoteAPI('POST', '/devices/enroll');
+        if (!res || !res.loginServer || !res.authKey) {
+          throw new Error('服务器未返回有效的入网凭据');
+        }
+        window.SyRemoteAndroid.enroll(res.loginServer, res.authKey, '');
+        showToast('正在接入网络，请确认系统 VPN 授权');
+      } catch (err) {
+        showToast(`接入失败: ${err.message || err}`);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    refresh(true);
+  });
   $('btn-mobile-account-logout').addEventListener('click', async () => {
     const ok = await confirmAction('退出账号？', '退出后将清除本机账号登录状态。', '退出账号', '取消', true);
     if (!ok) return;
-    state.account = { loggedIn: false, serverUrl: state.account.serverUrl, token: '', plan: 'free', devicesCount: 0 };
+    bumpContextEpoch();
+    state.loggedOutThisSession = true;
+    state.account = { loggedIn: false, serverUrl: state.account.serverUrl, token: '', expiresAt: '', plan: 'free', devicesCount: 0 };
     state.accountDevices = [];
     state.assistGrants = [];
+    state.devices = [];
     try { localStorage.removeItem(IOS_HELPER_NODE_KEY); } catch { /* ignore */ }
     saveAccount();
     renderAccountCard();
+    renderDevices();
     showMeSub(null);
     refresh(true);
     showToast('已退出账号');
@@ -1243,24 +1379,62 @@ function setupEvents() {
     if (!code) { errEl.textContent = '请输入验证码'; errEl.hidden = false; return; }
     errEl.hidden = true;
     btn.disabled = true;
+    const epoch = state.contextEpoch;
     try {
       const payload = { partnerId: state.assistTargetPartnerId, code };
-      const picked = getValidatedIOSHelperNode();
-      if (platform !== 'android' && picked) payload.helperNodeId = Number(picked.id);
-      const res = await callSyRemoteAPI('POST', '/assist/connect', payload);
-      addRecentPartner(state.assistTargetPartnerId, res.target && (res.target.givenName || res.target.name));
-      $('assist-code-dialog').close();
-      showToast('已建立临时协助通道');
-      await loadAssistGrants();
-      const targetUrl = res.target && normalizeHostUrl(res.target.dnsName || res.target.ipv4);
-      if (targetUrl) {
-        connectDevice({
-          hostName: (res.target && res.target.givenName) || '远程协助',
-          online: true,
-          probe: { reachable: true, url: targetUrl },
-        });
+      if (platform === 'android') {
+        const helperIdentity = getAndroidHelperIdentity();
+        if (!helperIdentity) {
+          throw new Error('请先在「我的 → 账号」同步接入本机节点后再发起协助');
+        }
+        Object.assign(payload, helperIdentity);
+      } else {
+        const picked = getValidatedIOSHelperNode();
+        if (!picked) {
+          throw new Error('请先确认本机对应的节点后再发起协助');
+        }
+        payload.helperNodeId = Number(picked.id);
       }
+
+      const res = await callSyRemoteAPI('POST', '/assist/connect', payload);
+      if (epoch !== state.contextEpoch) return;
+
+      const target = res && res.target ? res.target : {};
+      addRecentPartner(state.assistTargetPartnerId, target.givenName || target.name);
+      $('assist-code-dialog').close();
+      await loadAssistGrants();
+
+      const candidateUrls = Array.isArray(target.urls) && target.urls.length > 0
+        ? target.urls
+        : [normalizeHostUrl(target.dnsName || target.ipv4)].filter(Boolean);
+      const fallbackUrl = candidateUrls[0] || '';
+
+      let probeResult = { reachable: false, url: fallbackUrl };
+      if (platform === 'android') {
+        probeResult = (await nativeBridge.waitAssistTargetAsync(target.nodeId, target.dnsName, fallbackUrl)) || probeResult;
+      } else {
+        for (const candidate of candidateUrls) {
+          const pr = await probeHostOnIOSOrPWA({ url: candidate });
+          if (pr && pr.reachable) {
+            probeResult = { reachable: true, url: pr.url || candidate };
+            break;
+          }
+        }
+      }
+      if (epoch !== state.contextEpoch) return;
+
+      if (!probeResult.reachable || !probeResult.url) {
+        showToast('已获临时授权，但目标暂不可达，请稍后重试或结束授权');
+        return;
+      }
+      showToast('已获授权，正在打开控制画面');
+      await connectDevice({
+        hostName: target.givenName || target.name || '远程协助',
+        online: true,
+        probe: { reachable: true, url: probeResult.url, activeSessions: 0 },
+      });
     } catch (err) {
+      if (epoch !== state.contextEpoch) return;
       errEl.textContent = err.message || '验证码错误';
       errEl.hidden = false;
     } finally {
@@ -1308,7 +1482,7 @@ function setupEvents() {
     if (!d || platform !== 'android') return;
     const cur = (state.config && state.config.exitNode) || '';
     const isCur = cur && (cur === d.dnsName || cur === d.ipv4);
-    window.SyRemoteAndroid.setExitNode(isCur ? '' : (d.dnsName || d.ipv4), true);
+    nativeBridge.setExitNode(isCur ? '' : (d.dnsName || d.ipv4));
     $('detail-dialog').close();
     setTimeout(() => refresh(true), 800);
   });
@@ -1345,4 +1519,5 @@ function init() {
   refresh(true);
 }
 
+window.__syremoteRefresh = () => refresh(false);
 window.addEventListener('DOMContentLoaded', init);

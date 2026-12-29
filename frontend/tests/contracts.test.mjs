@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appJsPath = path.resolve(__dirname, '../app.js');
+const appJsSource = fs.readFileSync(appJsPath, 'utf8');
+
+class FakeClassList {
+  constructor() { this.set = new Set(); }
+  add(...names) { names.forEach((n) => this.set.add(n)); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) this.set.add(name);
+    else this.set.delete(name);
+    return Boolean(force);
+  }
+  contains(name) { return this.set.has(name); }
+}
+
+class FakeElement {
+  constructor(tagName = 'div', id = '') {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.value = '';
+    this.textContent = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.open = false;
+    this.returnValue = '';
+    this.dataset = {};
+    this.style = {};
+    this.attributes = new Map();
+    this.children = [];
+    this.listeners = new Map();
+    this.classList = new FakeClassList();
+  }
+  setAttribute(k, v) { this.attributes.set(k, String(v)); }
+  getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+  removeAttribute(k) { this.attributes.delete(k); }
+  append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.children.push(node); return node; }
+  replaceChildren(...nodes) { this.children = [...nodes]; }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  closest() { return null; }
+  focus() {}
+  select() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+}
+
+function createDesktopHarness(invokeImpl = async () => ({})) {
+  const elements = new Map();
+  const getEl = (id) => {
+    if (!elements.has(id)) elements.set(id, new FakeElement('div', id));
+    return elements.get(id);
+  };
+  const winListeners = new Map();
+  const storageMap = new Map();
+  const storage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  const document = {
+    hidden: false,
+    activeElement: null,
+    documentElement: { dataset: {} },
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+
+  const windowObj = {
+    document,
+    localStorage: storage,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    __TAURI__: {
+      core: { invoke: invokeImpl },
+      event: { listen: async () => () => {} },
+    },
+  };
+
+  const context = {
+    window: windowObj,
+    document,
+    localStorage: storage,
+    CSS: { escape: (s) => s },
+    URL,
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout: (fn, ms, ...args) => {
+      const t = setTimeout(fn, ms, ...args);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    requestAnimationFrame: (cb) => cb(),
+  };
+
+  vm.createContext(context);
+  vm.runInContext(appJsSource, context, { filename: 'frontend/app.js' });
+  return {
+    getEl,
+    eval: (expr) => vm.runInContext(expr, context),
+  };
+}
+
+test('R05: assist readiness warning shows when host is unhealthy or serveHint is present', () => {
+  const h = createDesktopHarness();
+  h.eval(`
+    state.account = { loggedIn: true, username: 'alice', plan: 'free' };
+    state.config = { hostEnabled: true };
+    state.status = { backendState: 'Running' };
+    state.hostHealthy = false;
+    state.serveHint = '';
+    state.assistSelf = { assistEnabled: true, partnerId: '123456789', code: '654321', activeGrants: [] };
+    renderAssistView();
+  `);
+  assert.equal(h.getEl('assist-in-readiness').classList.contains('hidden'), false);
+  assert.match(h.getEl('assist-in-readiness-text').textContent, /未就绪/);
+
+  h.eval(`
+    state.hostHealthy = true;
+    state.serveHint = 'port 7443 conflict';
+    renderAssistView();
+  `);
+  assert.equal(h.getEl('assist-in-readiness').classList.contains('hidden'), false);
+  assert.match(h.getEl('assist-in-readiness-text').textContent, /port 7443 conflict/);
+
+  h.eval(`
+    state.serveHint = '';
+    renderAssistView();
+  `);
+  assert.equal(h.getEl('assist-in-readiness').classList.contains('hidden'), true);
+});
+
+test('R08: desktop excludes expired assist grants from count and badge', () => {
+  const h = createDesktopHarness();
+  h.eval(`
+    state.account = { loggedIn: true, username: 'alice', plan: 'free' };
+    state.config = { hostEnabled: true };
+    state.status = { backendState: 'Running' };
+    state.hostHealthy = true;
+    state.assistSelf = {
+      assistEnabled: false,
+      activeGrants: [
+        { id: 1, peerName: 'old-pc', expiresAt: '2020-01-01T00:00:00Z' },
+        { id: 2, peerName: 'live-pc', expiresAt: '2099-01-01T00:00:00Z' },
+      ],
+    };
+    renderAssistView();
+  `);
+  assert.equal(h.getEl('assist-grants-count').textContent, '1 项');
+  assert.equal(h.getEl('sidebar-assist-badge').textContent, '1');
+});
+
+test('R10: formatRouteLabel distinguishes direct, relay, and unknown paths', () => {
+  const h = createDesktopHarness();
+  assert.equal(h.eval(`formatRouteLabel({ online: true, isDirect: true })`), '直连');
+  assert.equal(h.eval(`formatRouteLabel({ online: true, isDirect: false, relay: 'hkg' })`), '中转 (hkg) · 估算');
+  assert.equal(h.eval(`formatRouteLabel({ online: true })`), '通道未知');
+});
+
+test('R11: connectToDevice re-resolves latest probe URL from state.devices', async () => {
+  const openedUrls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'open_device') openedUrls.push(args.rawUrl);
+    return { opened: true };
+  });
+  h.eval(`
+    state.devices = [{ id: 'n1', hostName: 'office', online: true, probe: { reachable: true, url: 'https://office.example.test:7443', activeSessions: 0 } }];
+  `);
+  await h.eval(`connectToDevice({ id: 'n1', hostName: 'office', online: true, probe: { reachable: true, url: 'https://office.example.test:443', activeSessions: 0 } })`);
+  assert.deepEqual(openedUrls, ['https://office.example.test:7443']);
+});

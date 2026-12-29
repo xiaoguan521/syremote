@@ -1,5 +1,7 @@
 # SyRemote 架构
 
+> 本文保留早期架构设计背景。当前目标架构见[评审最终方案](architecture-review/final-plan.md)，与现有实现的差异见[三仓对照](architecture-review/L11-implementation-map.md)。
+
 ## 目标形态
 
 一个便携 exe、一个托盘图标、一个窗口。用户不需要知道 Tailscale 和 tailremote 的存在。NSIS 安装包为可选形态（系统服务常驻），不是主线。

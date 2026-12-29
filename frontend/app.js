@@ -49,10 +49,11 @@ const state = {
   detailDevice: null,
   confirmOpen: false,
   connectingIds: new Set(),
-  openedDeviceIds: new Set(),
   deviceOrder: [],
   lastListSignature: '',
   editAuthServer: false,
+  hostHealthy: false,
+  serveHint: '',
 };
 
 function isProEnabled() {
@@ -385,8 +386,11 @@ function getDeviceStatusMeta(device) {
 
 function formatRouteLabel(device) {
   if (!device || !device.online) return '离线';
-  if (device.isDirect) return '直连';
-  return device.relay ? `中转 (${device.relay}) · 计入额度` : '中转 · 计入额度';
+  if (device.isDirect === true) return '直连';
+  if (device.isDirect === false) {
+    return device.relay ? `中转 (${device.relay}) · 估算` : '中转 · 估算';
+  }
+  return '通道未知';
 }
 
 function findOwnedAccountDevice(device) {
@@ -461,16 +465,20 @@ function applyProVisibility() {
 
 // --- Connect Action ---
 async function connectToDevice(device) {
-  if (!isDeviceControllable(device)) {
-    showToast(device && device.online ? '暂时连不上这台电脑，请检查对方是否允许远程控制' : '设备当前离线');
+  // Re-resolve from latest state.devices by ID to avoid stale closure URLs (R11)
+  const latest = (device && device.id && Array.isArray(state.devices))
+    ? (state.devices.find((d) => String(d.id) === String(device.id)) || device)
+    : device;
+  if (!isDeviceControllable(latest)) {
+    showToast(latest && latest.online ? '暂时连不上这台电脑，请检查对方是否允许远程控制' : '设备当前离线');
     return;
   }
-  const key = device.id || device.probe.url;
+  const key = latest.id || latest.probe.url;
   if (state.connectingIds.has(key)) return;
 
-  const sess = getDeviceSessionInfo(device);
+  const sess = getDeviceSessionInfo(latest);
   if (sess.isOccupied) {
-    const devName = device.hostName || '这台电脑';
+    const devName = latest.hostName || '这台电脑';
     const desc = sess.label === '有人使用'
       ? `其他设备正在控制 ${devName}。继续连接可能会共享画面和键鼠操作。`
       : `检测到 ${devName} 当前存在远控会话。继续连接可能会共享画面和键鼠操作。`;
@@ -482,11 +490,10 @@ async function connectToDevice(device) {
   renderDevicesList(true);
   try {
     await invoke('open_device', {
-      rawUrl: device.probe.url,
-      title: device.hostName || '远程桌面',
+      rawUrl: latest.probe.url,
+      title: latest.hostName || '远程桌面',
     });
-    if (device.id) state.openedDeviceIds.add(device.id);
-    showToast(`正在连接 ${device.hostName || '远程桌面'}...`);
+    showToast(`已打开 ${latest.hostName || '远程桌面'} 控制窗口，正在等待连接...`);
   } catch (err) {
     showToast(`连接失败: ${stripErrorPrefix(err)}`, 4500);
   } finally {
@@ -610,7 +617,7 @@ function renderDevicesList(force = false) {
     query,
     scope: state.scope,
     connecting: [...state.connectingIds],
-    items: filtered.map((d) => [d.id, d.hostName, d.os, d.online, isDeviceControllable(d), d.isDirect, d.probe && d.probe.activeSessions]),
+    items: filtered.map((d) => [d.id, d.hostName, d.os, d.online, isDeviceControllable(d), d.probe && d.probe.url, d.isDirect, d.probe && d.probe.activeSessions]),
   });
   if (!force && sig === state.lastListSignature) return;
   state.lastListSignature = sig;
@@ -939,7 +946,9 @@ async function refresh(isManual = false) {
 
     const backendState = (devRes.status && devRes.status.backendState) || 'Running';
     const isOnline = backendState === 'Running';
-    syncHostState(Boolean(cfg.hostEnabled), Boolean(devRes.hostHealthy), isOnline);
+    state.hostHealthy = Boolean(devRes.hostHealthy);
+    state.serveHint = devRes.serveHint || '';
+    syncHostState(Boolean(cfg.hostEnabled), state.hostHealthy, isOnline);
 
     $('header-dot').className = `status-dot ${isOnline ? 'dot-green' : 'dot-yellow'}`;
     $('header-status-text').textContent = isOnline ? '网络已连接' : `状态：${backendState}`;
@@ -1034,6 +1043,16 @@ function setAssistMode(mode) {
   renderAssistView();
 }
 
+function getActiveAssistGrants(list) {
+  const now = Date.now();
+  return (Array.isArray(list) ? list : []).filter((g) => {
+    if (!g) return false;
+    if (!g.expiresAt) return true;
+    const ts = Date.parse(g.expiresAt);
+    return !Number.isFinite(ts) || ts > now;
+  });
+}
+
 function renderAssistView() {
   const loggedIn = Boolean(state.account && state.account.loggedIn);
   $('assist-login-gate').hidden = loggedIn;
@@ -1045,7 +1064,7 @@ function renderAssistView() {
   }
 
   const selfInfo = state.assistSelf;
-  const grants = (selfInfo && Array.isArray(selfInfo.activeGrants)) ? selfInfo.activeGrants : [];
+  const grants = getActiveAssistGrants(selfInfo && selfInfo.activeGrants);
   const badge = $('sidebar-assist-badge');
   badge.textContent = String(grants.length);
   badge.classList.toggle('hidden', grants.length <= 0);
@@ -1158,6 +1177,12 @@ function renderAssistView() {
     } else if (!state.status || state.status.backendState !== 'Running') {
       readiness.classList.remove('hidden');
       $('assist-in-readiness-text').textContent = '本机网络未就绪，请检查连接状态。';
+    } else if (!state.hostHealthy) {
+      readiness.classList.remove('hidden');
+      $('assist-in-readiness-text').textContent = '本机远控服务未就绪，请点击修复或检查权限。';
+    } else if (state.serveHint) {
+      readiness.classList.remove('hidden');
+      $('assist-in-readiness-text').textContent = `服务发布异常：${state.serveHint}`;
     } else {
       readiness.classList.add('hidden');
     }
@@ -1671,7 +1696,7 @@ function setupEvents() {
       const res = await invoke('assist_connect', { partnerId: state.assistTargetPartnerId, code });
       if (res && res.config) state.config = res.config;
       codeDlg.close();
-      showToast('已建立临时协助连接');
+      showToast('已打开协助窗口，正在等待远控画面连接');
       await loadAssistSelf(true);
       await refresh(true);
     } catch (err) {

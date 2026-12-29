@@ -1,5 +1,7 @@
 # SyRemote — 跨平台极速组网与远程桌面
 
+> [架构评审最终方案](docs/architecture-review/final-plan.md)汇总产品定位、系统边界与实施顺序。详见[逐层决策和代码核验记录](docs/architecture-review/README.md)。
+
 把私有组网（Tailscale / Headscale）与低延迟远程桌面（TailRemote）整合为一套**统一 UU 暗黑风格的四端客户端**（Windows · macOS Apple Silicon · Android · iOS）：所有要参与的电脑装同一份桌面端，手机装移动端，**谁控制谁由本机开关和 Headscale ACL 决定**。
 
 ## 四端架构与核心特性
@@ -25,7 +27,7 @@
 
 ### 1. Windows（单文件便携版）
 1. 下载 `SyRemote-<version>-portable.exe`（首次启动一次 UAC 用于创建 Wintun 虚拟网卡，配置与日志保存在同级 `SyRemoteData/` 目录；若本机同时装了官方 Tailscale 服务，请先退出或停止官方服务以避免 Wintun GUID 冲突）。
-2. 在左侧「入网」粘贴 Headscale 一次性邀请链接（支持电报机器人 / 微信龙虾格式自动解析），点击「立即加入网络」。
+2. 在「设置 → 高级」粘贴 Headscale 一次性邀请链接（支持电报机器人 / 微信龙虾格式自动解析），点击「立即加入网络」，或直接在「设置 → 账号」登录同步。
 3. 通过左下角快捷开关或托盘菜单控制是否 **`允许被控`**，ACL 角色配置详见 [docs/acl-roles.md](docs/acl-roles.md)。
 4. 检查到新版本后，Windows 便携版支持下载并校验 `SHA256SUMS.txt` 后原地替换重启；NSIS 安装版与 macOS 版点击更新会自动打开 GitHub Release 页面。
 
@@ -39,13 +41,13 @@
 
 ### 3. Android（独立单 App）
 1. 直接下载安装 `SyRemote-<version>-android.apk`（无需安装官方 Tailscale App）。
-2. 在底部「入网」粘贴 Headscale 一次性邀请链接并同意系统 VPN 授权，回到「设备」即可看到在线电脑卡片。
+2. 在底部「我的 → 连接与网络」粘贴 Headscale 一次性邀请链接并同意系统 VPN 授权，或登录账号自动接入，回到「设备」即可看到在线电脑卡片。
 3. 点击电脑进入全屏远控，顶部悬浮条可一键切换 **`方向:横屏 / 竖屏 / 自动`**，并提供 `Esc`、`Tab`、`Win`、`Ctrl+C/V`、`Alt+Tab` 与软键盘。
 
 ### 4. iOS（免签侧载）
 1. 在 App Store 安装免费的官方 Tailscale App 并连接你的 Headscale 服务器。
 2. 使用 AltStore / SideStore / Sideloadly / TrollStore 侧载 `SyRemote-<version>-ios-unsigned.ipa`。
-3. 打开 SyRemote，粘贴电脑端「复制控制链接」得到的地址，或在「入网」填写 Headscale 地址、API Key 与 **MagicDNS 后缀**（如 `tail.201807.xyz`）自动同步全部电脑。
+3. 打开 SyRemote，粘贴电脑端「复制控制链接」得到的地址，或在「我的 → 账号」登录同步设备；旧版管理员 API Key 同步位于「我的 → 高级」。
 
 ---
 
