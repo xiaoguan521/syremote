@@ -65,11 +65,13 @@ npm run fetch-vendor
 ```
 
 ### Android 固定签名配置（支持无缝覆盖升级）
-默认情况下 CI 在未配置密钥时会使用临时 `debug` 密钥签名 APK（跨版本安装需先卸载）。如需让 Android 手机每次都能**保留数据无缝覆盖升级**，在 GitHub 仓库 `Settings → Secrets and variables → Actions` 中添加以下 4 个 Secret：
-- `ANDROID_KEYSTORE_BASE64`：`.jks` 签名文件的 Base64 内容（`base64 -w 0 release.jks`）
-- `ANDROID_KEYSTORE_PASSWORD`：Keystore 密码
-- `ANDROID_KEY_ALIAS`：Key Alias
-- `ANDROID_KEY_PASSWORD`：Key 密码
+从 v0.4.6 起，只有版本标签构建发布 Android 安装包。CI 使用固定的 SyRemote 发布证书，验证 APK 的 v1、v2、v3 签名及证书 SHA-256。缺少密钥、签名失败或证书指纹不符时停止发布。分支和 PR 仅验证构建。
+
+旧版本使用临时调试证书，无法直接覆盖升级到正式签名。若仍安装旧版，请先确认能重新登录，并备份必要的本地数据。卸载会清除应用数据。v0.4.6 起请使用同一发布证书。
+
+- 证书 SHA-256 为 `765ced58a691d13750700a5c7af6b42d04afad31178733c165df82f5bef3bbdd`。
+- GitHub Actions Secrets 需要 `ANDROID_KEYSTORE_BASE64`（PKCS12 文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。
+- 请离线备份密钥库和密码，分别保管。不要提交私钥。验证下载文件可用 `apksigner verify --min-sdk-version 23 --verbose --print-certs SyRemote-0.4.6-android.apk`。
 
 ---
 

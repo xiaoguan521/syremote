@@ -14,3 +14,9 @@ mobile/android/app/src/main/assets/www/
 mobile/ios/build/
 mobile/ios/*.xcodeproj/
 
+
+# Local Android signing material
+*.keystore
+*.jks
+*.p12
+*.pfx

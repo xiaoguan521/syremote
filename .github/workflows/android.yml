@@ -80,43 +80,31 @@ jobs:
           gomobile bind -v -target=android/arm64,android/arm -androidapi=26 -o ../android/app/libs/syremote-tailscale.aar .
           ls -lh ../android/app/libs/syremote-tailscale.aar
 
-      - name: Prepare optional fixed release keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Build unsigned release APK
+        working-directory: mobile/android
         run: |
           set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/syremote-release.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "SYREMOTE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "Configured fixed Android release keystore for in-place upgrades."
-          else
-            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to debug signing."
-          fi
+          gradle assembleRelease --no-daemon
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Build Android APK
-        working-directory: mobile/android
+      - name: Sign and verify the tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          SYREMOTE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          SYREMOTE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          SYREMOTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
-
-      - name: Stage Android APK and SHA256SUMS-android.txt
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$VERSION"
           mkdir -p dist
-          APK_SRC=$(find mobile/android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
-          test -n "$APK_SRC"
-          cp "$APK_SRC" "dist/SyRemote-${VERSION}-android.apk"
-          (
-            cd dist
-            sha256sum "SyRemote-${VERSION}-android.apk" > SHA256SUMS-android.txt
-          )
-          ls -lh dist/
+          APK="SyRemote-$VERSION-android.apk"
+          bash scripts/sign-android-release.sh mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "dist/$APK"
+          (cd dist && sha256sum "$APK" > SHA256SUMS-android.txt)
 
-      - name: Upload Android APK artifact
+      - name: Upload verified Android APK artifact
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: SyRemote-android-apk
