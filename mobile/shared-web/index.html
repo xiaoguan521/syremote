@@ -1,456 +1,567 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
-  <meta name="color-scheme" content="dark light" />
-  <meta name="theme-color" content="#0d1016" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" id="meta-theme-color" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="SyRemote" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <title>SyRemote — 移动端远程控制</title>
+  <title>SyRemote</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="mobile-shell">
-    <!-- Top App Header -->
-    <header class="mobile-header">
-      <div class="header-left">
-        <div class="brand-logo" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <rect width="20" height="14" x="2" y="3" rx="3"/>
-            <path d="M8 21h8"/>
-            <path d="M12 17v4"/>
-            <path d="M9.5 10l2 2 3.5-3.5"/>
-          </svg>
-        </div>
-        <div class="header-titles">
-          <div class="header-title-row">
-            <span class="brand-name">SyRemote</span>
-            <span class="platform-pill" id="platform-badge">Mobile</span>
-          </div>
-          <div class="status-line" id="status-line">
-            <span class="status-dot dot-gray" id="status-dot"></span>
-            <span id="status-text">正在初始化...</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="header-actions">
-        <button type="button" id="btn-theme" class="icon-btn" aria-label="切换深色或浅色外观" title="切换深浅色">
-          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-        </button>
-        <button type="button" id="btn-refresh" class="icon-btn" aria-label="刷新设备列表" title="刷新">
-          <svg id="refresh-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-            <path d="M3 3v5h5"/>
-            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
-            <path d="M16 21h5v-5"/>
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    <!-- Main Scrollable Viewport -->
     <main class="mobile-main">
-      <!-- Quota Expired Banner (Android embedded VPN) -->
-      <aside id="quota-alert" class="alert-banner alert-danger hidden" role="alert">
-        <span id="quota-alert-msg">中转流量已达 200 MB 上限，本机已自动注销。请重新入网。</span>
-        <button type="button" id="btn-alert-enroll" class="btn btn-sm btn-danger">重新入网</button>
+      <!-- Quota Expired Alert -->
+      <aside id="quota-alert" class="alert-banner alert-danger" role="alert" hidden>
+        <span id="quota-alert-msg">本机中转额度已用完</span>
+        <button type="button" id="btn-alert-enroll" class="btn btn-sm btn-danger">查看</button>
       </aside>
 
-      <!-- TAB 1: Devices -->
-      <section id="tab-devices" class="tab-panel active" aria-label="我的电脑">
-        <!-- Android Built-In VPN Hero Card -->
-        <div id="android-vpn-card" class="hero-card hidden">
-          <div class="hero-top">
-            <div>
-              <div class="hero-title-row">
-                <span class="pill-tag">内置 VPN</span>
-                <strong id="android-self-name">未入网</strong>
-              </div>
-              <div class="hero-meta code-val" id="android-self-ip">无需安装官方 Tailscale App</div>
-            </div>
-            <button type="button" id="btn-vpn-toggle" class="btn btn-primary btn-sm">连接组网</button>
+      <!-- TAB 1: 设备 -->
+      <section id="tab-devices" class="tab-panel active" aria-label="我的设备">
+        <header class="page-head">
+          <h1 class="page-title">我的设备</h1>
+          <div class="page-head-actions">
+            <button type="button" id="btn-refresh" class="icon-btn" aria-label="刷新设备列表">
+              <svg id="refresh-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 21h5v-5" />
+              </svg>
+            </button>
+            <button type="button" id="btn-quick-add-host" class="icon-btn" aria-label="添加电脑链接" hidden>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
           </div>
-          <div class="quota-mini">
-            <div class="quota-mini-row">
-              <span id="android-quota-text" class="code-val">中转 0 B / 200 MB</span>
-              <span class="quota-free-tag">P2P 直连免计</span>
-            </div>
-            <div class="quota-track"><div class="quota-fill" id="android-quota-fill" style="width: 0%"></div></div>
-          </div>
-        </div>
+        </header>
 
-        <!-- iOS / PWA Companion Hero Card -->
-        <div id="ios-companion-card" class="hero-card hidden">
-          <div class="hero-top">
-            <div>
-              <div class="hero-title-row">
-                <span class="pill-tag">iOS 轻量远控</span>
-                <strong>配合官方 Tailscale 直连</strong>
-              </div>
-              <div class="hero-meta" id="ios-companion-sub">开启手机 Tailscale 后，点下方电脑卡片即享横屏远控</div>
-            </div>
-          </div>
-          <div class="hero-btn-row">
-            <button type="button" id="btn-open-tailscale" class="btn btn-outline btn-sm">打开 Tailscale</button>
-            <button type="button" id="btn-quick-add-host" class="btn btn-primary btn-sm">+ 添加电脑链接</button>
-          </div>
-        </div>
-
-        <!-- Search & Filter Bar -->
-        <div class="toolbar">
+        <div class="search-row">
           <div class="search-box">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
-            <input type="search" id="device-search" placeholder="搜索电脑名、IP、系统..." aria-label="搜索电脑" />
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" x2="16.65" y1="21" y2="16.65" />
+            </svg>
+            <input type="search" id="device-search" placeholder="搜索设备" aria-label="搜索设备" />
           </div>
-          <label class="filter-chip" title="默认仅显示已开启 TailRemote 的可远控电脑" data-pro-feature="true" hidden>
+          <label class="filter-chip" data-pro-feature="true" hidden>
             <input type="checkbox" id="filter-online-only" />
             <span>全部节点</span>
           </label>
         </div>
 
-        <!-- Device Cards Container -->
-        <div id="devices-container" class="devices-sections">
+        <div class="status-meta-row">
+          <span class="meta-count" id="online-summary-text">0 台可连接</span>
+          <span class="meta-net" id="status-line">
+            <span class="status-dot dot-gray" id="status-dot"></span>
+            <span id="status-text">检查中</span>
+          </span>
+        </div>
+
+        <div id="devices-container" class="devices-list">
           <div class="empty-state">
             <div class="spinner"></div>
-            <p class="muted">正在加载设备列表...</p>
+            <p class="muted">正在加载设备...</p>
           </div>
         </div>
-      </section>
 
-      <!-- TAB 2: Cross-User Remote Assistance (9-Digit Partner ID + 6-Digit Verification Code) -->
-      <section id="tab-assist" class="tab-panel" aria-label="远程协助" hidden>
-        <div id="mobile-assist-gate" class="assist-gate-card">
-          <div class="assist-gate-icon" aria-hidden="true">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-              <circle cx="9" cy="7" r="4"/>
-              <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+        <div class="devices-footer">
+          <button type="button" class="text-link-btn" id="btn-how-to-add">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 8v8M8 12h8" />
             </svg>
+            <span>如何添加电脑</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 2: 协助 (仅协助他人) -->
+      <section id="tab-assist" class="tab-panel" aria-label="远程协助" hidden>
+        <header class="page-head">
+          <h1 class="page-title">远程协助</h1>
+        </header>
+
+        <!-- Active Grants (Always first when present) -->
+        <div id="mobile-assist-grants-card" class="grants-banner" hidden>
+          <div class="section-row-head">
+            <span class="grants-title">当前临时协助授权</span>
+            <span class="muted small" id="mobile-assist-grants-count">0 项</span>
           </div>
-          <h2>跨账号远程协助</h2>
-          <p class="muted small">登录 SyRemote 账号后，输入对方电脑的 9 位伙伴 ID 与 6 位设备验证码即可临时建立点对点远控通道（支持横竖屏切换，默认 2 小时自动失效）。</p>
-          <button type="button" id="btn-assist-go-login" class="btn btn-primary btn-block">前往登录 / 注册账号</button>
+          <div id="mobile-assist-grants-list" class="assist-grants-list"></div>
         </div>
 
-        <div id="mobile-assist-workspace" class="stack hidden">
-          <!-- iOS-only: select which node in your account represents this phone/tablet -->
-          <article id="ios-helper-node-card" class="card hidden">
-            <h2>当前主控设备（iOS Tailscale 节点）</h2>
-            <p class="muted small">请选择本台 iPhone / iPad 在 Headscale 中对应的设备节点，用于建立跨账号临时通道。</p>
-            <div class="form-group">
-              <select id="ios-helper-node-select" aria-label="选择本机节点"></select>
-            </div>
-          </article>
+        <div id="mobile-assist-gate" class="surface-card">
+          <h2>登录后使用远程协助</h2>
+          <p class="muted small">输入对方电脑的 9 位伙伴 ID 与验证码，即可临时协助对方。</p>
+          <button type="button" id="btn-assist-go-login" class="btn btn-primary btn-block">登录账号</button>
+        </div>
 
-          <article class="card">
-            <h2>远程协助他人</h2>
-            <p class="muted small">输入对方 SyRemote 桌面端显示的 9 位伙伴 ID，通过验证码校验后即可直连其桌面。</p>
-            <div class="assist-input-row">
-              <input
-                id="mobile-assist-partner-id"
-                type="text"
-                inputmode="numeric"
-                maxlength="13"
-                autocomplete="off"
-                placeholder="请输入 9 位伙伴 ID（如 495 836 426）"
-                aria-label="伙伴 ID"
-              />
-              <button type="button" id="btn-mobile-assist-connect" class="btn btn-primary">连接</button>
-            </div>
+        <div id="mobile-assist-workspace" hidden>
+          <!-- iOS Helper Node Summary (Never silently picks first node without confirmation) -->
+          <button type="button" id="ios-helper-node-btn" class="list-nav-row helper-node-row" hidden>
+            <span class="list-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                <rect x="6" y="2" width="12" height="20" rx="2.5" />
+                <line x1="12" y1="18" x2="12.01" y2="18" />
+              </svg>
+              <span id="ios-helper-node-summary">请选择本机对应的节点</span>
+            </span>
+            <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+          </button>
 
-            <div id="mobile-assist-recent-block" class="assist-recent-block hidden">
-              <div class="label-row">
-                <span class="muted small">最近连接</span>
-                <button type="button" id="btn-mobile-clear-recent" class="btn-link">清除记录</button>
-              </div>
-              <div id="mobile-assist-recent-list" class="assist-recent-chips"></div>
-            </div>
-          </article>
+          <div class="assist-form">
+            <label for="mobile-assist-partner-id" class="field-heading">对方的伙伴 ID</label>
+            <input
+              id="mobile-assist-partner-id"
+              class="partner-input mono"
+              type="text"
+              inputmode="numeric"
+              maxlength="13"
+              autocomplete="off"
+              placeholder="输入 9 位伙伴 ID"
+              aria-label="伙伴 ID"
+            />
+            <button type="button" id="btn-mobile-assist-connect" class="btn btn-primary btn-block assist-next-btn">下一步 →</button>
+          </div>
 
-          <article id="mobile-assist-grants-card" class="card hidden">
-            <div class="label-row">
-              <h2>当前协助连接</h2>
-              <span class="pill-tag" id="mobile-assist-grants-count">0 个活跃</span>
+          <div id="mobile-assist-recent-block" class="recent-section" hidden>
+            <div class="section-row-head">
+              <span class="muted small">最近协助</span>
+              <button type="button" id="btn-mobile-clear-recent" class="text-action-btn">清空记录</button>
             </div>
-            <div id="mobile-assist-grants-list" class="assist-grants-list"></div>
-          </article>
+            <div id="mobile-assist-recent-list" class="recent-list"></div>
+          </div>
         </div>
       </section>
 
-      <!-- TAB 3: Account Login / Network / Enroll / Sync -->
-      <section id="tab-network" class="tab-panel" aria-label="账号与入网" hidden>
-        <div class="stack">
-          <!-- Multi-User Account Card (Unified across Android & iOS) -->
-          <article class="card" id="mobile-account-card">
-            <div class="label-row">
-              <h2>SyRemote 多用户账号</h2>
-              <span class="pill-tag" id="mobile-account-badge">未登录</span>
-            </div>
-            <p class="muted small">每个账号独享隔离分组，登录后自动同步设备并开启跨账号远程协助。</p>
+      <!-- TAB 3: 我的 -->
+      <section id="tab-me" class="tab-panel" aria-label="我的" hidden>
+        <!-- Me Home List -->
+        <div id="me-home">
+          <header class="page-head">
+            <h1 class="page-title">我的</h1>
+          </header>
 
-            <div id="mobile-account-logged-out">
-              <div class="auth-seg-tabs" role="tablist" aria-label="登录或注册">
-                <button type="button" class="auth-seg-btn active" id="mobile-auth-tab-login" role="tab" aria-selected="true">登录</button>
-                <button type="button" class="auth-seg-btn" id="mobile-auth-tab-register" role="tab" aria-selected="false">注册新账号</button>
-              </div>
+          <button type="button" class="account-summary-card" id="me-go-account">
+            <span class="avatar-circle" id="me-account-avatar" aria-hidden="true">?</span>
+            <span class="account-summary-name" id="me-account-name">登录 / 注册账号</span>
+            <span class="account-summary-sub" id="me-account-sub">点击登录</span>
+            <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+          </button>
 
-              <div class="form-group">
-                <label for="mobile-auth-server">控制服务器地址</label>
-                <input id="mobile-auth-server" type="url" placeholder="https://hs.201807.xyz" />
-              </div>
-              <div class="form-group">
-                <label for="mobile-auth-username">用户名</label>
-                <input id="mobile-auth-username" type="text" autocomplete="username" placeholder="3-32 位小写字母、数字或下划线" />
-              </div>
-              <div class="form-group">
-                <label for="mobile-auth-password">密码</label>
-                <input id="mobile-auth-password" type="password" autocomplete="current-password" placeholder="至少 6 位密码" />
-              </div>
-              <div class="form-group hidden" id="mobile-auth-displayname-group">
-                <label for="mobile-auth-displayname">显示名称（可选）</label>
-                <input id="mobile-auth-displayname" type="text" placeholder="例如：小陈的手机" />
-              </div>
-              <div class="form-group hidden" id="mobile-auth-invite-group">
-                <label for="mobile-auth-invite" id="mobile-auth-invite-label">邀请码（可选）</label>
-                <input id="mobile-auth-invite" type="text" autocomplete="off" placeholder="如开启邀请制，请输入 SYR-XXXX-XXXX" />
-              </div>
+          <div class="me-menu-list">
+            <button type="button" class="list-nav-row" data-me-sub="connection">
+              <span class="list-nav-left">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+                  <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                  <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                  <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                  <line x1="12" y1="20" x2="12.01" y2="20" />
+                </svg>
+                <span>连接与用量</span>
+              </span>
+              <span class="list-nav-val" id="me-conn-summary">检查中</span>
+              <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
 
-              <p id="mobile-auth-error" class="inline-error hidden"></p>
-              <button type="button" id="btn-mobile-auth-submit" class="btn btn-primary btn-block">登录并同步设备</button>
-            </div>
+            <button type="button" class="list-nav-row" data-me-sub="appearance">
+              <span class="list-nav-left">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <span>外观</span>
+              </span>
+              <span class="list-nav-val" id="me-theme-summary">跟随系统</span>
+              <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
 
-            <div id="mobile-account-logged-in" class="hidden">
-              <div class="info-row">
-                <span class="info-label">当前账号</span>
-                <span class="info-val" id="mobile-account-user">-</span>
-              </div>
-              <div class="info-row">
-                <span class="info-label">所属方案</span>
-                <span class="info-val" id="mobile-account-plan">免费版</span>
-              </div>
-              <div class="info-row">
-                <span class="info-label">账号下设备</span>
-                <span class="info-val code-val" id="mobile-account-devcount">0 台</span>
-              </div>
-              <div class="btn-pair" style="margin-top: 12px;">
-                <button type="button" id="btn-mobile-account-enroll" class="btn btn-primary">同步 / 重新入网</button>
-                <button type="button" id="btn-mobile-account-logout" class="btn btn-danger">退出账号</button>
-              </div>
-            </div>
-          </article>
+            <button type="button" class="list-nav-row" data-me-sub="help">
+              <span class="list-nav-left">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                </svg>
+                <span>使用帮助</span>
+              </span>
+              <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
+
+            <button type="button" class="list-nav-row" data-me-sub="about">
+              <span class="list-nav-left">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 16v-4" />
+                  <path d="M12 8h.01" />
+                </svg>
+                <span>关于 SyRemote</span>
+              </span>
+              <span class="list-nav-val mono" id="me-version-summary">v0.3.1</span>
+              <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
+
+            <button type="button" class="list-nav-row" data-me-sub="advanced">
+              <span class="list-nav-left">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+                  <line x1="4" y1="6" x2="20" y2="6" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="18" x2="20" y2="18" />
+                  <circle cx="8" cy="6" r="2" fill="var(--bg-main)" />
+                  <circle cx="16" cy="12" r="2" fill="var(--bg-main)" />
+                  <circle cx="10" cy="18" r="2" fill="var(--bg-main)" />
+                </svg>
+                <span>高级</span>
+              </span>
+              <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
+          </div>
         </div>
 
-        <!-- Android Built-In Headscale Manual Enrollment Fallback -->
-        <div id="android-enroll-panel" class="stack hidden" style="margin-top: 12px;">
-          <article class="card">
-            <h2>高级：一次性邀请链接 / 手动入网</h2>
-            <p class="muted small">可选兼容模式：直接粘贴电报机器人或管理员下发的一次性预授权 Key。</p>
+        <!-- Sub: 账号 -->
+        <div id="me-sub-account" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">账号</h1>
+          </div>
 
-            <div class="form-group">
-              <label for="input-login-server">控制服务器 (Headscale URL)</label>
-              <input id="input-login-server" type="url" placeholder="https://hs.201807.xyz" />
+          <div class="surface-card" id="mobile-account-logged-out">
+            <div class="underline-tabs" role="tablist" aria-label="登录或注册">
+              <button type="button" class="underline-tab active" id="mobile-auth-tab-login" role="tab" aria-selected="true">登录</button>
+              <button type="button" class="underline-tab" id="mobile-auth-tab-register" role="tab" aria-selected="false">注册</button>
             </div>
 
-            <div class="form-group">
-              <div class="label-row">
-                <label for="input-auth-key">预授权 Key 或邀请链接</label>
-                <button type="button" id="btn-smart-paste" class="btn-link">智能粘贴解析</button>
+            <div class="form-group" id="mobile-auth-server-summary-group" hidden>
+              <div class="server-summary-row">
+                <span class="muted small">服务器：<span id="mobile-auth-server-summary" class="mono"></span></span>
+                <button type="button" id="btn-mobile-edit-server" class="text-action-btn">更改</button>
               </div>
-              <input id="input-auth-key" type="password" autocomplete="off" placeholder="粘贴 hskey-auth-... 或完整邀请链接" />
             </div>
 
-            <div class="form-group">
-              <label for="input-hostname">手机节点名 (可选)</label>
-              <input id="input-hostname" type="text" placeholder="例如：my-android-phone" />
-            </div>
-
-            <button type="button" id="btn-enroll" class="btn btn-outline btn-block">使用 Key 手动入网</button>
-            <p id="enroll-feedback" class="feedback-text"></p>
-          </article>
-
-          <article class="card">
-            <h2>连接管理</h2>
-            <div class="action-row">
-              <div>
-                <strong>暂停 VPN 连接</strong>
-                <p class="muted small">保留认证状态，随时一键重连</p>
-              </div>
-              <button type="button" id="btn-disconnect" class="btn btn-outline btn-sm">断开</button>
-            </div>
-            <div class="action-row danger-row">
-              <div>
-                <strong>退出并注销节点</strong>
-                <p class="muted small">清除登录凭据，下次需重新入网</p>
-              </div>
-              <button type="button" id="btn-logout" class="btn btn-danger btn-sm">注销</button>
-            </div>
-          </article>
-        </div>
-
-        <!-- iOS / PWA Host Import & Legacy Headscale Sync -->
-        <div id="ios-sync-panel" class="stack hidden" style="margin-top: 12px;">
-          <article class="card">
-            <h2>手动添加电脑链接（可选）</h2>
-            <p class="muted small">在电脑版 SyRemote 点「复制控制链接」，粘贴到这里即可保存为快捷卡片。</p>
-
-            <div class="form-group">
-              <label for="ios-host-url">电脑控制链接或 MagicDNS 域名</label>
-              <input id="ios-host-url" type="url" placeholder="https://studio-rtx4090.tail.201807.xyz:7443/" />
+            <div class="form-group" id="mobile-auth-server-input-group">
+              <label for="mobile-auth-server">服务器地址</label>
+              <input id="mobile-auth-server" type="url" placeholder="https://..." />
             </div>
             <div class="form-group">
-              <label for="ios-host-name">备注名称 (可选)</label>
-              <input id="ios-host-name" type="text" placeholder="例如：公司台式机 / 家里 Mac" />
+              <label for="mobile-auth-username">用户名</label>
+              <input id="mobile-auth-username" type="text" autocomplete="username" placeholder="输入用户名" />
             </div>
             <div class="form-group">
-              <label for="ios-host-os">系统类型</label>
-              <select id="ios-host-os">
-                <option value="windows">Windows</option>
-                <option value="macOS">macOS</option>
-                <option value="linux">Linux</option>
-              </select>
+              <label for="mobile-auth-password">密码</label>
+              <input id="mobile-auth-password" type="password" autocomplete="current-password" placeholder="至少 6 位密码" />
             </div>
-            <button type="button" id="btn-save-host" class="btn btn-outline btn-block">保存电脑并探测状态</button>
-          </article>
+            <div class="form-group" id="mobile-auth-displayname-group" hidden>
+              <label for="mobile-auth-displayname">显示名称（可选）</label>
+              <input id="mobile-auth-displayname" type="text" placeholder="例如：我的手机" />
+            </div>
+            <div class="form-group" id="mobile-auth-invite-group" hidden>
+              <label for="mobile-auth-invite" id="mobile-auth-invite-label">邀请码（可选）</label>
+              <input id="mobile-auth-invite" type="text" autocomplete="off" placeholder="如服务端要求请输入" />
+            </div>
 
-          <article class="card">
-            <h2>高级：Headscale API Key 同步（旧版兼容）</h2>
-            <p class="muted small">已登录上方 SyRemote 账号时会自动同步本账号设备，无需再填写管理员 API Key。</p>
+            <p id="mobile-auth-error" class="inline-error" hidden></p>
+            <button type="button" id="btn-mobile-auth-submit" class="btn btn-primary btn-block">登录</button>
+          </div>
 
-            <div class="form-group">
-              <label for="ios-hs-url">Headscale 服务器地址</label>
-              <input id="ios-hs-url" type="url" placeholder="https://hs.201807.xyz" />
-            </div>
-            <div class="form-group">
-              <label for="ios-hs-apikey">Headscale API Key</label>
-              <input id="ios-hs-apikey" type="password" autocomplete="off" placeholder="留空即可" />
-            </div>
-            <div class="form-group">
-              <label for="ios-hs-domain">MagicDNS 域名后缀</label>
-              <input id="ios-hs-domain" type="text" placeholder="例如：tail.201807.xyz" />
-            </div>
-            <div class="btn-pair">
-              <button type="button" id="btn-save-hs-sync" class="btn btn-outline">保存并同步</button>
-              <button type="button" id="btn-clear-hs-sync" class="btn btn-outline">清除配置</button>
-            </div>
-            <p id="ios-sync-feedback" class="feedback-text"></p>
-          </article>
-        </div>
-      </section>
-
-      <!-- TAB 4: Profile / Quota / Gestures -->
-      <section id="tab-about" class="tab-panel" aria-label="关于与手势" hidden>
-        <div class="stack">
-          <article class="card">
-            <h2>移动端远控触控指南</h2>
-            <ul class="guide-list">
-              <li><strong>全屏横竖屏切换</strong>：点击在线电脑卡片自动进入沉浸式画面，顶部悬浮条一键切换横屏 / 竖屏。</li>
-              <li><strong>顶部悬浮控制条</strong>：提供 <code>Esc</code>、<code>Ctrl</code>、<code>Alt</code>、<code>Win</code>、<code>Tab</code>、<code>软键盘</code> 与<code>旋转方向</code>。</li>
-              <li><strong>跨账号远程协助</strong>：在底部「协助」输入 9 位伙伴 ID 与 6 位验证码即可安全协助他人电脑。</li>
-            </ul>
-          </article>
-
-          <article class="card">
-            <h2>版本与运行环境</h2>
+          <div class="surface-card" id="mobile-account-logged-in" hidden>
             <div class="info-row">
-              <span class="info-label">应用版本</span>
-              <span class="info-val code-val" id="about-version">v0.3.1</span>
+              <span class="info-label">当前账号</span>
+              <span class="info-val" id="mobile-account-user">-</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">方案</span>
+              <span class="info-val" id="mobile-account-plan">免费版</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">设备数</span>
+              <span class="info-val mono" id="mobile-account-devcount">0 台</span>
+            </div>
+            <div class="btn-stack">
+              <button type="button" id="btn-mobile-account-enroll" class="btn btn-primary btn-block">同步本机</button>
+              <button type="button" id="btn-mobile-account-logout" class="btn btn-danger-subtle btn-block">退出账号</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub: 连接与用量 -->
+        <div id="me-sub-connection" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">连接与用量</h1>
+          </div>
+
+          <div id="android-conn-card" class="surface-card" hidden>
+            <div class="info-row">
+              <span class="info-label">本机状态</span>
+              <span class="info-val" id="android-self-name">未连接</span>
+            </div>
+            <div class="info-row">
+              <span class="info-label">中转用量</span>
+              <span class="info-val mono" id="android-quota-text">0 B / 200 MB</span>
+            </div>
+            <div class="quota-track"><div class="quota-fill" id="android-quota-fill" style="width: 0%"></div></div>
+            <div class="info-row" style="margin-top: 8px;">
+              <span class="info-label">直连累计量</span>
+              <span class="info-val mono" id="about-direct-bytes">0 B</span>
+            </div>
+            <div class="btn-stack">
+              <button type="button" id="btn-vpn-toggle" class="btn btn-primary btn-block">连接网络</button>
+              <button type="button" id="btn-disconnect" class="btn btn-secondary btn-block">暂停连接</button>
+              <button type="button" id="btn-logout" class="btn btn-danger-subtle btn-block">退出网络</button>
+            </div>
+          </div>
+
+          <div id="ios-conn-card" class="surface-card" hidden>
+            <p class="muted small" id="ios-conn-desc">iOS / 浏览器通过官方 Tailscale 连接你的电脑。</p>
+            <div class="btn-stack">
+              <button type="button" id="btn-open-tailscale" class="btn btn-primary btn-block">打开 Tailscale</button>
+              <button type="button" id="btn-ios-recheck" class="btn btn-secondary btn-block">重新检测设备</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub: 外观 -->
+        <div id="me-sub-appearance" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">外观</h1>
+          </div>
+          <div class="surface-card">
+            <div class="theme-option-list" role="radiogroup" aria-label="外观">
+              <button type="button" class="theme-option" data-theme-choice="system" role="radio" aria-checked="true">
+                <span>跟随系统</span><span class="radio-dot" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="theme-option" data-theme-choice="light" role="radio" aria-checked="false">
+                <span>浅色</span><span class="radio-dot" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="theme-option" data-theme-choice="dark" role="radio" aria-checked="false">
+                <span>深色</span><span class="radio-dot" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub: 使用帮助 -->
+        <div id="me-sub-help" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">使用帮助</h1>
+          </div>
+          <div class="surface-card">
+            <ul class="guide-list">
+              <li>点击在线电脑即可进入全屏远控，收起的控制手柄可随时展开。</li>
+              <li>在控制条中可切换横屏、竖屏或自动方向，并使用常用快捷键。</li>
+              <li>协助他人时，请对方在电脑端打开「远程协助 → 请人协助」提供伙伴 ID 与验证码。</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Sub: 关于 -->
+        <div id="me-sub-about" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">关于 SyRemote</h1>
+          </div>
+          <div class="surface-card">
+            <div class="info-row">
+              <span class="info-label">版本</span>
+              <span class="info-val mono" id="about-version">v0.3.1</span>
             </div>
             <div class="info-row">
               <span class="info-label">运行模式</span>
               <span class="info-val" id="about-mode">-</span>
             </div>
-            <div class="info-row">
-              <span class="info-label">P2P 免计直连流量</span>
-              <span class="info-val code-val" id="about-direct-bytes">0 B</span>
+          </div>
+        </div>
+
+        <!-- Sub: 高级 -->
+        <div id="me-sub-advanced" class="sub-panel" hidden>
+          <div class="subpage-head">
+            <button type="button" class="back-btn" data-me-back>← 我的</button>
+            <h1 class="page-title">高级</h1>
+          </div>
+
+          <div id="android-enroll-panel" class="surface-card" hidden>
+            <h2>使用邀请链接入网</h2>
+            <p class="muted small">粘贴一次性邀请链接或预授权 Key，生成的 Key 不会在本地保存。</p>
+            <div class="form-group">
+              <label for="input-login-server">服务器地址</label>
+              <input id="input-login-server" type="url" placeholder="https://..." />
             </div>
-          </article>
+            <div class="form-group">
+              <div class="label-row">
+                <label for="input-auth-key">预授权 Key 或邀请链接</label>
+                <button type="button" id="btn-smart-paste" class="text-action-btn">粘贴解析</button>
+              </div>
+              <input id="input-auth-key" type="password" autocomplete="off" placeholder="粘贴邀请链接或 Key" />
+            </div>
+            <div class="form-group">
+              <label for="input-hostname">设备名称（可选）</label>
+              <input id="input-hostname" type="text" placeholder="留空使用系统名" />
+            </div>
+            <button type="button" id="btn-enroll" class="btn btn-primary btn-block">加入网络</button>
+            <p id="enroll-feedback" class="feedback-text"></p>
+          </div>
+
+          <div id="ios-sync-panel" class="surface-card" hidden>
+            <h2>旧版同步（Headscale API Key）</h2>
+            <p class="muted small">账号同步优先；仅在不使用账号时保留此兼容入口。</p>
+            <div class="form-group">
+              <label for="ios-hs-url">服务器地址</label>
+              <input id="ios-hs-url" type="url" placeholder="https://..." />
+            </div>
+            <div class="form-group">
+              <label for="ios-hs-apikey">API Key</label>
+              <input id="ios-hs-apikey" type="password" autocomplete="off" placeholder="已隐藏明文" />
+            </div>
+            <div class="form-group">
+              <label for="ios-hs-domain">MagicDNS 后缀</label>
+              <input id="ios-hs-domain" type="text" placeholder="例如：tail.example.com" />
+            </div>
+            <div class="btn-pair">
+              <button type="button" id="btn-save-hs-sync" class="btn btn-secondary">保存并同步</button>
+              <button type="button" id="btn-clear-hs-sync" class="btn btn-danger-subtle">清除</button>
+            </div>
+            <p id="ios-sync-feedback" class="feedback-text"></p>
+          </div>
         </div>
       </section>
     </main>
 
-    <!-- Bottom Tab Navigation Bar (4 Tabs) -->
-    <nav class="bottom-nav" aria-label="底部主导航">
+    <!-- Bottom Tab Navigation (Strictly 3 equal columns) -->
+    <nav class="bottom-nav" aria-label="主导航">
       <button type="button" class="nav-tab active" data-tab="tab-devices" aria-current="page">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+          <rect width="20" height="14" x="2" y="3" rx="2.5" />
+          <path d="M8 21h8M12 17v4" />
+        </svg>
         <span>设备</span>
-        <span class="tab-badge" id="online-count">0</span>
       </button>
       <button type="button" class="nav-tab" data-tab="tab-assist">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m11 17 2 2a1 1 0 1 0 3-3" />
+          <path d="m14 14 2.5 2.5a1 1 0 1 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a1 1 0 1 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.42.25L21 4" />
+          <path d="m21 3 1 11h-2" />
+          <path d="M3 3 2 14l6.5 6.5a1 1 0 1 0 3-3" />
+        </svg>
         <span>协助</span>
-        <span class="tab-badge hidden" id="assist-tab-badge">0</span>
+        <span class="tab-dot" id="assist-tab-badge" hidden></span>
       </button>
-      <button type="button" class="nav-tab" data-tab="tab-network">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        <span>账号</span>
-      </button>
-      <button type="button" class="nav-tab" data-tab="tab-about">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+      <button type="button" class="nav-tab" data-tab="tab-me">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+          <circle cx="12" cy="8" r="4" />
+          <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5" />
+        </svg>
         <span>我的</span>
       </button>
     </nav>
   </div>
 
-  <!-- Device Detail Sheet (<dialog>) -->
+  <!-- Device Detail Bottom Sheet -->
   <dialog id="detail-dialog" class="sheet-dialog" aria-labelledby="detail-title">
     <div class="sheet-header">
-      <div class="sheet-title-wrap">
-        <h2 id="detail-title">设备详情</h2>
-        <span class="os-pill" id="detail-os">-</span>
-      </div>
+      <h2 id="detail-title">设备详情</h2>
       <button type="button" id="detail-close" class="icon-close" aria-label="关闭">×</button>
     </div>
     <div class="sheet-body">
       <div class="info-row">
-        <span class="info-label">虚拟 IP</span>
-        <span class="info-val code-val" id="detail-ip">-</span>
-      </div>
-      <div class="info-row">
-        <span class="info-label">控制地址</span>
-        <span class="info-val code-val" id="detail-url">-</span>
+        <span class="info-label">系统</span>
+        <span class="info-val" id="detail-os">-</span>
       </div>
       <div class="info-row">
         <span class="info-label">状态</span>
         <span class="info-val" id="detail-status">-</span>
       </div>
+      <details class="diag-details">
+        <summary>连接诊断</summary>
+        <div class="info-row">
+          <span class="info-label">虚拟 IP</span>
+          <span class="info-val mono" id="detail-ip">-</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">控制地址</span>
+          <span class="info-val mono" id="detail-url">-</span>
+        </div>
+      </details>
     </div>
     <div class="sheet-actions">
-      <button type="button" id="detail-rename-btn" class="btn btn-outline hidden">重命名</button>
-      <button type="button" id="detail-delete-btn" class="btn btn-danger hidden">移除设备</button>
-      <button type="button" id="detail-exit-btn" class="btn btn-outline hidden">设为出口节点</button>
-      <button type="button" id="detail-connect-btn" class="btn btn-primary">进入远程桌面</button>
+      <button type="button" id="detail-connect-btn" class="btn btn-primary btn-block">连接</button>
+      <button type="button" id="detail-rename-btn" class="btn btn-secondary btn-block" hidden>重命名</button>
+      <button type="button" id="detail-exit-btn" class="btn btn-secondary btn-block" hidden>设为出口节点</button>
+      <button type="button" id="detail-delete-btn" class="btn btn-danger-subtle btn-block" hidden>移除设备</button>
     </div>
   </dialog>
 
-  <!-- UU-Style Verification Code Sheet ("输入设备验证码") -->
+  <!-- Add Computer Link Sheet (iOS / PWA) -->
+  <dialog id="add-host-dialog" class="sheet-dialog" aria-labelledby="add-host-title">
+    <div class="sheet-header">
+      <h2 id="add-host-title">添加电脑链接</h2>
+      <button type="button" id="add-host-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <div class="form-group">
+      <label for="ios-host-url">控制链接</label>
+      <input id="ios-host-url" type="url" placeholder="https://..." />
+    </div>
+    <div class="form-group">
+      <label for="ios-host-name">名称（可选）</label>
+      <input id="ios-host-name" type="text" placeholder="例如：家里的电脑" />
+    </div>
+    <div class="form-group">
+      <label for="ios-host-os">系统（可选）</label>
+      <select id="ios-host-os">
+        <option value="">自动 / 通用电脑</option>
+        <option value="windows">Windows</option>
+        <option value="macOS">macOS</option>
+        <option value="linux">Linux</option>
+      </select>
+    </div>
+    <button type="button" id="btn-save-host" class="btn btn-primary btn-block">保存并检测</button>
+  </dialog>
+
+  <!-- How to Add Sheet -->
+  <dialog id="how-add-dialog" class="sheet-dialog" aria-labelledby="how-add-title">
+    <div class="sheet-header">
+      <h2 id="how-add-title">如何添加电脑</h2>
+      <button type="button" id="how-add-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <p class="muted small" id="how-add-desc">在电脑上安装 SyRemote 并登录同一账号，开启「允许远程控制本机」后即可在这里连接。</p>
+    <div class="sheet-actions">
+      <button type="button" id="how-add-primary-btn" class="btn btn-primary btn-block">知道了</button>
+    </div>
+  </dialog>
+
+  <!-- iOS Helper Node Confirmation Sheet -->
+  <dialog id="ios-helper-dialog" class="sheet-dialog" aria-labelledby="ios-helper-title">
+    <div class="sheet-header">
+      <h2 id="ios-helper-title">选择本机对应的节点</h2>
+      <button type="button" id="ios-helper-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <p class="muted small">发起跨账号协助时，请确认哪一个节点代表你当前的手机或平板。</p>
+    <div class="form-group">
+      <select id="ios-helper-node-select" aria-label="本机节点"></select>
+    </div>
+    <button type="button" id="btn-confirm-helper-node" class="btn btn-primary btn-block">确认</button>
+  </dialog>
+
+  <!-- Assist Verification Code Sheet -->
   <dialog id="assist-code-dialog" class="sheet-dialog" aria-labelledby="assist-code-title">
     <div class="sheet-header">
-      <h2 id="assist-code-title">输入设备验证码</h2>
+      <h2 id="assist-code-title">输入验证码</h2>
       <button type="button" id="assist-code-close" class="icon-close" aria-label="关闭">×</button>
     </div>
-    <p class="muted small" id="assist-code-sub" style="margin-top: 0;">正在对 --- --- --- 发起远程协助</p>
+    <p class="muted small" id="assist-code-sub">正在连接 --- --- ---</p>
     <div class="form-group">
-      <div class="input-eye-row">
-        <input
-          id="mobile-assist-code-input"
-          type="password"
-          autocomplete="off"
-          maxlength="32"
-          placeholder="请输入对方 6 位验证码或自定义密码"
-          aria-label="设备验证码"
-        />
-        <button type="button" id="btn-mobile-code-eye" class="icon-btn" aria-label="显示或隐藏验证码">👁</button>
-      </div>
-      <p id="mobile-assist-code-error" class="inline-error hidden">验证码错误，请重新输入</p>
+      <input id="mobile-assist-code-input" type="password" autocomplete="off" maxlength="32" placeholder="输入 6 位验证码或自定义密码" aria-label="设备验证码" />
+      <p id="mobile-assist-code-error" class="inline-error" hidden></p>
     </div>
-    <div class="sheet-actions">
-      <button type="button" id="assist-code-cancel" class="btn btn-outline">取消</button>
+    <div class="btn-pair">
+      <button type="button" id="assist-code-cancel" class="btn btn-secondary">取消</button>
       <button type="button" id="assist-code-submit" class="btn btn-primary">连接</button>
     </div>
   </dialog>
@@ -461,18 +572,28 @@
       <h2 id="rename-title">重命名设备</h2>
       <button type="button" id="rename-close" class="icon-close" aria-label="关闭">×</button>
     </div>
-    <p class="muted small" style="margin-top: 0;">仅支持小写字母、数字与连字符（DNS 主机名格式）。</p>
     <div class="form-group">
-      <input id="mobile-rename-input" type="text" maxlength="63" autocomplete="off" placeholder="例如：office-pc" aria-label="新设备名" />
-      <p id="mobile-rename-error" class="inline-error hidden"></p>
+      <input id="mobile-rename-input" type="text" maxlength="63" autocomplete="off" placeholder="输入新名称" aria-label="新设备名" />
+      <p id="mobile-rename-error" class="inline-error" hidden></p>
     </div>
-    <div class="sheet-actions">
-      <button type="button" id="rename-cancel" class="btn btn-outline">取消</button>
+    <div class="btn-pair">
+      <button type="button" id="rename-cancel" class="btn btn-secondary">取消</button>
       <button type="button" id="rename-save" class="btn btn-primary">保存</button>
     </div>
   </dialog>
 
-  <!-- Toast -->
+  <!-- Confirm Sheet -->
+  <dialog id="confirm-dialog" class="sheet-dialog" aria-labelledby="confirm-title">
+    <div class="sheet-header">
+      <h2 id="confirm-title">确认操作</h2>
+    </div>
+    <p id="confirm-message" class="muted small"></p>
+    <form method="dialog" class="btn-pair">
+      <button value="cancel" id="confirm-cancel" class="btn btn-secondary">取消</button>
+      <button value="confirm" id="confirm-ok" class="btn btn-primary">确定</button>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>

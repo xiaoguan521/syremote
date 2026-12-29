@@ -43,6 +43,7 @@ class RemoteViewerActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var toolbarExpanded = false
+    private var shortcutsExpanded = false
     private var orientationMode = OrientationMode.LANDSCAPE
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -150,63 +151,72 @@ class RemoteViewerActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val panelBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#E610151E"))
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), Color.parseColor("#2A3548"))
+        }
+
+        val primaryRow = LinearLayout(this).apply {
+            visibility = View.GONE
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelBg
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        val shortcutsScroll = HorizontalScrollView(this).apply {
+            visibility = View.GONE
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
                 topMargin = dp(6)
             }
         }
 
-        val barScroll = HorizontalScrollView(this).apply {
-            visibility = View.GONE
-            isHorizontalScrollBarEnabled = false
-        }
-
-        val barBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E6161B25"))
-            cornerRadius = dp(18).toFloat()
-            setStroke(dp(1), Color.parseColor("#334155"))
-        }
-
-        val barRow = LinearLayout(this).apply {
+        val shortcutsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = barBg
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = panelBg
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
-        fun makeChip(label: String, accent: Boolean = false, danger: Boolean = false, onClick: (TextView) -> Unit): TextView {
+        fun makeChip(label: String, accent: Boolean = false, danger: Boolean = false, last: Boolean = false, onClick: (TextView) -> Unit): TextView {
             val bg = GradientDrawable().apply {
                 setColor(
                     when {
-                        danger -> Color.parseColor("#CCFF5B61")
-                        accent -> Color.parseColor("#CC2580FF")
-                        else -> Color.parseColor("#252E42")
+                        danger -> Color.parseColor("#DC2626")
+                        accent -> Color.parseColor("#2859D9")
+                        else -> Color.parseColor("#1C2535")
                     }
                 )
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(10).toFloat()
             }
             return TextView(this).apply {
                 text = label
-                textSize = 12f
+                textSize = 12.5f
                 setTextColor(Color.WHITE)
                 background = bg
-                setPadding(dp(10), dp(5), dp(10), dp(5))
+                setPadding(dp(12), dp(6), dp(12), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginEnd = dp(6)
+                    marginEnd = if (last) 0 else dp(6)
                 }
                 setOnClickListener { onClick(this) }
             }
         }
 
-        barRow.addView(makeChip("Esc") { dispatchJsKey("Escape", "Escape", 27) })
-        barRow.addView(makeChip("Tab") { dispatchJsKey("Tab", "Tab", 9) })
-        barRow.addView(makeChip("Win") { dispatchJsKey("Meta", "MetaLeft", 91) })
-        barRow.addView(makeChip("Ctrl+C") { dispatchJsCombo("c", "KeyC", 67, ctrl = true) })
-        barRow.addView(makeChip("Ctrl+V") { dispatchJsCombo("v", "KeyV", 86, ctrl = true) })
-        barRow.addView(makeChip("Alt+Tab") { dispatchJsCombo("Tab", "Tab", 9, alt = true) })
-        barRow.addView(makeChip("软键盘", accent = true) { toggleSoftKeyboard() })
-        barRow.addView(makeChip("方向:${orientationMode.label}", accent = true) { chip ->
+        // First row: 键盘、方向、快捷键、退出 (exit is always visible without scrolling)
+        primaryRow.addView(makeChip("键盘", accent = true) { toggleSoftKeyboard() })
+        primaryRow.addView(makeChip("方向:${orientationMode.label}") { chip ->
             orientationMode = when (orientationMode) {
                 OrientationMode.LANDSCAPE -> OrientationMode.PORTRAIT
                 OrientationMode.PORTRAIT -> OrientationMode.AUTO
@@ -218,32 +228,56 @@ class RemoteViewerActivity : AppCompatActivity() {
                 webView.evaluateJavascript("window.dispatchEvent(new Event('resize'));", null)
             }, 150)
         })
-        barRow.addView(makeChip("重连") { webView.reload() })
-        barRow.addView(makeChip("退出", danger = true) { finish() })
+        primaryRow.addView(makeChip("快捷键") { chip ->
+            shortcutsExpanded = !shortcutsExpanded
+            shortcutsScroll.visibility = if (shortcutsExpanded) View.VISIBLE else View.GONE
+            chip.text = if (shortcutsExpanded) "收起快捷键" else "快捷键"
+        })
+        primaryRow.addView(makeChip("退出", danger = true, last = true) { finish() })
 
-        barScroll.addView(barRow)
+        // Secondary panel: Esc, Tab, Win, Ctrl+C, Ctrl+V, Alt+Tab, 重连
+        shortcutsRow.addView(makeChip("Esc") { dispatchJsKey("Escape", "Escape", 27) })
+        shortcutsRow.addView(makeChip("Tab") { dispatchJsKey("Tab", "Tab", 9) })
+        shortcutsRow.addView(makeChip("Win") { dispatchJsKey("Meta", "MetaLeft", 91) })
+        shortcutsRow.addView(makeChip("复制") { dispatchJsCombo("c", "KeyC", 67, ctrl = true) })
+        shortcutsRow.addView(makeChip("粘贴") { dispatchJsCombo("v", "KeyV", 86, ctrl = true) })
+        shortcutsRow.addView(makeChip("Alt+Tab") { dispatchJsCombo("Tab", "Tab", 9, alt = true) })
+        shortcutsRow.addView(makeChip("重连", last = true) { webView.reload() })
+
+        shortcutsScroll.addView(shortcutsRow)
 
         val pillBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#CC161B25"))
+            setColor(Color.parseColor("#CC10151E"))
             cornerRadius = dp(14).toFloat()
-            setStroke(dp(1), Color.parseColor("#2580FF"))
+            setStroke(dp(1), Color.parseColor("#88ADFF"))
         }
 
         val togglePill = TextView(this).apply {
-            text = "▾ $title · 控制条"
+            text = "▾ $title"
             textSize = 11.5f
-            setTextColor(Color.parseColor("#EEF3FB"))
+            setTextColor(Color.parseColor("#EDF2FA"))
             background = pillBg
             setPadding(dp(12), dp(4), dp(12), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(6)
+            }
             setOnClickListener {
                 toolbarExpanded = !toolbarExpanded
-                barScroll.visibility = if (toolbarExpanded) View.VISIBLE else View.GONE
-                text = if (toolbarExpanded) "▴ 收起控制条" else "▾ $title · 控制条"
+                primaryRow.visibility = if (toolbarExpanded) View.VISIBLE else View.GONE
+                if (!toolbarExpanded) {
+                    shortcutsExpanded = false
+                    shortcutsScroll.visibility = View.GONE
+                }
+                text = if (toolbarExpanded) "▴ 收起" else "▾ $title"
             }
         }
 
         container.addView(togglePill)
-        container.addView(barScroll)
+        container.addView(primaryRow)
+        container.addView(shortcutsScroll)
         return container
     }
 

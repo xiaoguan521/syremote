@@ -12,12 +12,13 @@ struct RemoteViewerView: View {
     let onDismiss: () -> Void
 
     @State private var toolbarExpanded = false
+    @State private var shortcutsExpanded = false
     @State private var orientationMode: ViewerOrientationMode = .landscape
     @StateObject private var bridge = ViewerWebBridge()
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color(red: 13 / 255, green: 16 / 255, blue: 22 / 255)
+            Color(red: 16 / 255, green: 21 / 255, blue: 30 / 255)
                 .ignoresSafeArea()
 
             RemoteWebViewRepresentable(url: target.url, bridge: bridge)
@@ -27,58 +28,80 @@ struct RemoteViewerView: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         toolbarExpanded.toggle()
+                        if !toolbarExpanded {
+                            shortcutsExpanded = false
+                        }
                     }
                 } label: {
-                    Text(toolbarExpanded ? "▴ 收起控制条" : "▾ \(target.title) · 控制条")
+                    Text(toolbarExpanded ? "▴ 收起" : "▾ \(target.title)")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(Color(red: 237 / 255, green: 242 / 255, blue: 250 / 255))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Color(red: 22 / 255, green: 27 / 255, blue: 37 / 255).opacity(0.86))
+                        .background(Color(red: 16 / 255, green: 21 / 255, blue: 30 / 255).opacity(0.88))
                         .overlay(
                             Capsule()
-                                .stroke(Color(red: 37 / 255, green: 128 / 255, blue: 255 / 255), lineWidth: 1)
+                                .stroke(Color(red: 136 / 255, green: 173 / 255, blue: 255 / 255), lineWidth: 1)
                         )
                         .clipShape(Capsule())
                 }
 
                 if toolbarExpanded {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            toolChip("Esc") { bridge.sendKey("Escape", code: "Escape", keyCode: 27) }
-                            toolChip("Tab") { bridge.sendKey("Tab", code: "Tab", keyCode: 9) }
-                            toolChip("Win") { bridge.sendKey("Meta", code: "MetaLeft", keyCode: 91) }
-                            toolChip("Ctrl+C") { bridge.sendCombo("c", code: "KeyC", keyCode: 67, ctrl: true) }
-                            toolChip("Ctrl+V") { bridge.sendCombo("v", code: "KeyV", keyCode: 86, ctrl: true) }
-                            toolChip("Alt+Tab") { bridge.sendCombo("Tab", code: "Tab", keyCode: 9, alt: true) }
-
-                            toolChip("方向:\(orientationMode.label)", accent: true) {
-                                orientationMode = orientationMode.next()
-                                OrientationController.apply(orientationMode)
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                                    bridge.triggerResize()
-                                }
-                            }
-
-                            toolChip("重连") { bridge.reload() }
-                            toolChip("退出", danger: true) {
-                                OrientationController.apply(.portrait)
-                                onDismiss()
+                    // First row: 方向、快捷键、退出 (no soft-keyboard placeholder on iOS)
+                    HStack(spacing: 6) {
+                        toolChip("方向:\(orientationMode.label)") {
+                            orientationMode = orientationMode.next()
+                            OrientationController.apply(orientationMode)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                                bridge.triggerResize()
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+
+                        toolChip(shortcutsExpanded ? "收起快捷键" : "快捷键", accent: shortcutsExpanded) {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                shortcutsExpanded.toggle()
+                            }
+                        }
+
+                        toolChip("退出", danger: true) {
+                            OrientationController.apply(.portrait)
+                            onDismiss()
+                        }
                     }
-                    .background(Color(red: 22 / 255, green: 27 / 255, blue: 37 / 255).opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(red: 16 / 255, green: 21 / 255, blue: 30 / 255).opacity(0.92))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16)
+                        RoundedRectangle(cornerRadius: 14)
                             .stroke(Color.white.opacity(0.14), lineWidth: 1)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .padding(.horizontal, 12)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    if shortcutsExpanded {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                toolChip("Esc") { bridge.sendKey("Escape", code: "Escape", keyCode: 27) }
+                                toolChip("Tab") { bridge.sendKey("Tab", code: "Tab", keyCode: 9) }
+                                toolChip("Win") { bridge.sendKey("Meta", code: "MetaLeft", keyCode: 91) }
+                                toolChip("复制") { bridge.sendCombo("c", code: "KeyC", keyCode: 67, ctrl: true) }
+                                toolChip("粘贴") { bridge.sendCombo("v", code: "KeyV", keyCode: 86, ctrl: true) }
+                                toolChip("Alt+Tab") { bridge.sendCombo("Tab", code: "Tab", keyCode: 9, alt: true) }
+                                toolChip("重连") { bridge.reload() }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        }
+                        .background(Color(red: 16 / 255, green: 21 / 255, blue: 30 / 255).opacity(0.92))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 12)
+                    }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, 8)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -106,12 +129,12 @@ struct RemoteViewerView: View {
                 .padding(.vertical, 6)
                 .background(
                     danger
-                        ? Color(red: 1.0, green: 0.36, blue: 0.38).opacity(0.85)
+                        ? Color(red: 220 / 255, green: 38 / 255, blue: 38 / 255)
                         : (accent
-                            ? Color(red: 37 / 255, green: 128 / 255, blue: 255 / 255).opacity(0.9)
-                            : Color(red: 37 / 255, green: 46 / 255, blue: 66 / 255))
+                            ? Color(red: 40 / 255, green: 89 / 255, blue: 217 / 255)
+                            : Color(red: 28 / 255, green: 37 / 255, blue: 53 / 255))
                 )
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: 10))
         }
     }
 }

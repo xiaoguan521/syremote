@@ -1631,6 +1631,7 @@ async fn assist_update_config(
     assist_enabled: Option<bool>,
     refresh_code: Option<bool>,
     custom_code: Option<String>,
+    close_host: Option<bool>,
 ) -> Result<AssistSelfResponse, String> {
     let sess = state.require_session()?;
     let (node_id, node_key) = state.local_self_identity().await?;
@@ -1653,6 +1654,11 @@ async fn assist_update_config(
         } else {
             let _ = state.start_host_attached();
             state.ensure_serve().await;
+        }
+    } else if assist_enabled == Some(false) && close_host == Some(true) {
+        let host_on = state.config.lock().unwrap().host_enabled;
+        if host_on {
+            let _ = state.toggle_host_internal(&app, false).await;
         }
     }
 
