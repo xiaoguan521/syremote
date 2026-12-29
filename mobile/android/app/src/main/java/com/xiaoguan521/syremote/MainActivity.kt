@@ -36,13 +36,15 @@ class MainActivity : AppCompatActivity() {
 
     private val vpnConsentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val action = pendingAfterVpnPermission
+            pendingAfterVpnPermission = null
             if (result.resultCode == Activity.RESULT_OK) {
-                startVpnService()
-                val action = pendingAfterVpnPermission
-                pendingAfterVpnPermission = null
-                action?.invoke()
+                // C08: Do not start VPN service if the initiating operation was already cancelled.
+                if (action != null) {
+                    startVpnService()
+                    action.invoke()
+                }
             } else {
-                pendingAfterVpnPermission = null
                 Log.w(TAG, "User declined Android VPN permission")
             }
         }

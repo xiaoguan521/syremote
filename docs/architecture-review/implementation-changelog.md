@@ -1,27 +1,27 @@
 # 整改变更日志
 
-## 第二轮复审修复（2026-12-29，依据 `GEMINI_REVIEW_2.md`）
+## 第三轮复审修复（2026-12-29，依据 `GEMINI_REVIEW_3.md`）
+
+### `syremote/syremote`
+- `src-tauri/src/lib.rs`
+  - **C01**：处理 `enforce_relay_quota_expiry`、`disconnect`、`logout`、`account_logout` 四处 `stop_serve()` 的 `Result`，记录失败但不跳过后续清理。
+  - **C07**：`assist_update_config` 开启前先读取服务端原 `assist_enabled`，仅当从 `false` 变为 `true` 且本地启动失败时才补偿回退。
+- `src-tauri/src/core/host.rs`
+  - **C07**：抽取 `wait_child_bounded(child, timeout, require_success)`，托管子进程与备用 `cmd.arg("stop")` 均采用 3s 有界等待。
+- `frontend/app.js`
+  - **C05**：`findOwnedAccountDevice` 移除仅凭 DNS 推断归属的回退并校验公钥/`nodeKey`；`connectToDevice` 使用传入详情快照的 `publicKey`/`nodeKey` 校验目标是否被点击前替换。
+  - **C06**：`loadAccountSession` 与 `account_list_devices` 增加 `contextEpoch` + 独立请求序号校验，`bumpDesktopContextEpoch()` 同步递增。
+- `mobile/shared-web/app.js`
+  - **C05**：`refreshIOSOrPWA` 保留 `deviceId`、`bindingGeneration`、`nodeKey`；`findVerifiedOwnedAccountDevice` 核对绑定代次与产品 ID 未变化。
+- `mobile/android/app/src/main/java/com/xiaoguan521/syremote/MainActivity.kt`
+  - **C08**：`vpnConsentLauncher` 仅在 `pendingAfterVpnPermission != null` 时才启动 `SyRemoteVpnService`。
+- `frontend/tests/contracts.test.mjs` & `mobile/shared-web/tests/contracts.test.mjs`
+  - 新增 C05（3 例）、C06（2 例）永久回归测试（共 26 项）。
 
 ### `headscale/headscale`
 - `hscontrol/syremote/service.go`
-  - **A03**：`DeleteDevice` 通过现存绑定定位并持久化 `ProductDevice.RemovedAt` 墓碑（含未建档节点）；`ListDevices` 预查已移除墓碑阻止重新建档。
-  - **A04**：`DeleteDevice` 改为事务提交后先 `reloadActiveGrants()`，失败即返回，不再用旧快照刷新策略或删节点；`NODE_NOT_FOUND` 重试也执行幂等缓存收尾。
-  - **A05**：`AutoMigrate` 增加部分唯一索引 `idx_syremote_active_node_binding`；`ListDevices` 遇查询失败/归属冲突/已移除均置 `skipBindNodeIDs` 禁回退；`ensureProductBinding` 命中现存绑定时复核产品归属与移除态。
+  - **C02**：`AutoMigrate` 建部分唯一索引前检测存量重复有效绑定并返回 `errDuplicateActiveBinding` 冲突报告。
+  - **C03**：新增 `isNodeRemoving()`，`UpdateAssistConfig` 拒绝在删除中节点开启接收协助（409 `DEVICE_REMOVING`）。
+  - **C04**：`ListDevices` 与 `ensureProductBinding` 复核 `b.NodeKey` 与当前节点 `NodeKey` 一致性。
 - `hscontrol/syremote/service_test.go`
-  - 新增 `TestService_A03_DeleteUnboundNodeFailureNeverRebinds`、`TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry`、`TestService_A05_OwnershipConflictNeverReturnsBinding`。
-  - 修正 `TestService_MultiUserAndRemoteAssistFlow` 中 `refreshCount` 断言为相对增量。
-
-### `syremote/syremote`
-- `mobile/shared-web/app.js`
-  - **A01**：新增 `findVerifiedOwnedAccountDevice()` 严格核验 `id` + 服务器 + 公钥/`nodeKey`；详情页及 `DELETE`/`PATCH` 提交前均二次核验。
-  - **A07**：iOS 探测分支保留真实 `pr.activeSessions`，不再丢弃占用信息。
-  - **B01**：Android 入网优先调用 `enrollWithOp(opId, ...)`。
-- `mobile/android/app/src/main/java/com/xiaoguan521/syremote/MainActivity.kt`
-  - **B01**：新增 `enrollWithOp` 与 `@Volatile activeEnrollOpId`，在权限回调和后台队列执行前二次核对。
-- `frontend/app.js`
-  - **A02**：`connectToDevice` 在确认前固定 `expectedPubKey` 与 `contextEpoch`，确认等待期纳入 `connectingIds`，返回后复核存在性、可达性与身份。
-  - **A06**：新增 `contextEpoch`、`assistSelfSeq` 与 `bumpDesktopContextEpoch()`，防旧账号/乱序 `assist_get_self` 覆盖当前账号。
-- `src-tauri/src/lib.rs` & `src-tauri/src/core/host.rs`
-  - **B02**：`stop_serve()` 返回 `Result` 并透传错误；`assist_update_config` 本机启动失败时尽力补偿回退服务端开关；`host.rs` `stop()` 改为 3s 有界轮询等待。
-- `frontend/tests/contracts.test.mjs` & `mobile/shared-web/tests/contracts.test.mjs`
-  - 新增 A01、A02、A06、A07 永久回归测试（共 21 项）。
+  - 新增 `TestService_C02_AutoMigrateDetectsDuplicateActiveBindings`、`TestService_C03_DeletingNodeRejectsReEnableAssist`、`TestService_C04_NodeKeyMismatchDoesNotReturnBinding`。

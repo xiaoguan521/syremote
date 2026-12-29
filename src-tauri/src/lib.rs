@@ -771,11 +771,21 @@ impl AppState {
         }
 
         close_all_viewer_windows(app);
-        self.stop_serve().await;
-        let _ = self.host.lock().unwrap().stop(true);
-        let _ = self
+        let serve_err = self.stop_serve().await.err();
+        let host_stopped = self.host.lock().unwrap().stop(true);
+        let logout_err = self
             .run_cli(build_logout_args(), Duration::from_secs(15))
-            .await;
+            .await
+            .err();
+        if let Some(err) = serve_err {
+            eprintln!("[syremote] quota expiry stop_serve failed: {err}");
+        }
+        if !host_stopped {
+            eprintln!("[syremote] quota expiry host stop unconfirmed");
+        }
+        if let Some(err) = logout_err {
+            eprintln!("[syremote] quota expiry logout failed: {err}");
+        }
 
         let snapshot = self.quota.lock().unwrap().snapshot();
         let _ = app.emit("syremote:quota-expired", &snapshot);
@@ -1257,10 +1267,20 @@ async fn disconnect(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> Result<StatusResponse, String> {
-    state.stop_serve().await;
-    state
+    let serve_err = state.stop_serve().await.err();
+    let down_err = state
         .run_cli(build_down_args(), Duration::from_secs(15))
-        .await?;
+        .await
+        .err();
+    if let Some(err) = down_err {
+        return Err(match serve_err {
+            Some(se) => format!("暂停网络失败：{err}；同时{se}"),
+            None => err,
+        });
+    }
+    if let Some(se) = serve_err {
+        return Err(format!("已暂停网络，但{se}"));
+    }
     Ok(state.get_status_internal(&app).await)
 }
 
@@ -1270,11 +1290,26 @@ async fn logout(
     app: AppHandle,
 ) -> Result<StatusResponse, String> {
     close_all_viewer_windows(&app);
-    state.stop_serve().await;
-    let _ = state.host.lock().unwrap().stop(false);
-    state
+    let serve_err = state.stop_serve().await.err();
+    let host_stopped = state.host.lock().unwrap().stop(false);
+    let logout_err = state
         .run_cli(build_logout_args(), Duration::from_secs(15))
-        .await?;
+        .await
+        .err();
+
+    let mut errs = Vec::new();
+    if let Some(se) = serve_err {
+        errs.push(se);
+    }
+    if !host_stopped {
+        errs.push("停止本机远控服务未确认".to_string());
+    }
+    if let Some(le) = logout_err {
+        errs.push(format!("退出网络失败：{le}"));
+    }
+    if !errs.is_empty() {
+        return Err(errs.join("；"));
+    }
     Ok(state.get_status_internal(&app).await)
 }
 
@@ -1606,13 +1641,28 @@ async fn account_logout(
     account::clear_session(&state.paths.session_file);
     *state.account_session.lock().unwrap() = None;
 
+    let mut cleanup_errs = Vec::new();
     if disconnect_network.unwrap_or(false) {
         close_all_viewer_windows(&app);
-        state.stop_serve().await;
-        let _ = state.host.lock().unwrap().stop(false);
-        let _ = state
+        if let Err(se) = state.stop_serve().await {
+            cleanup_errs.push(se);
+        }
+        if !state.host.lock().unwrap().stop(false) {
+            cleanup_errs.push("停止本机远控服务未确认".to_string());
+        }
+        if let Err(le) = state
             .run_cli(build_logout_args(), Duration::from_secs(15))
-            .await;
+            .await
+        {
+            cleanup_errs.push(format!("退出网络失败：{le}"));
+        }
+    }
+
+    if !cleanup_errs.is_empty() {
+        return Err(format!(
+            "已退出账号，但以下清理未完成：{}",
+            cleanup_errs.join("；")
+        ));
     }
 
     Ok(state.get_status_internal(&app).await)
@@ -1686,6 +1736,17 @@ async fn assist_update_config(
     let sess = state.require_session()?;
     let (node_id, node_key) = state.local_self_identity().await?;
 
+    // C07: Capture prior server-side assistEnabled state so local-start failure only
+    // compensates when this operation newly flipped it from false -> true.
+    let prev_assist_enabled = if assist_enabled == Some(true) {
+        account::assist_get_self(&state.http_client, &sess, node_id, &node_key)
+            .await
+            .ok()
+            .map(|r| r.assist_enabled)
+    } else {
+        None
+    };
+
     let resp = account::assist_update_config(
         &state.http_client,
         &sess,
@@ -1716,23 +1777,24 @@ async fn assist_update_config(
             }
         };
         if let Some(err_msg) = local_err {
-            // B02: Best-effort compensation — revert server-side assistEnabled back to false
-            // so the server does not advertise this device as ready when local host failed.
-            let comp_res = account::assist_update_config(
-                &state.http_client,
-                &sess,
-                node_id,
-                &node_key,
-                Some(false),
-                false,
-                None,
-            )
-            .await;
-            let comp_note = match comp_res {
-                Ok(_) => "已回退服务端接收协助开关",
-                Err(_) => "回退服务端接收协助开关失败，请手动关闭并重试",
-            };
-            return Err(format!("{err_msg}（{comp_note}）"));
+            if prev_assist_enabled == Some(false) {
+                let comp_res = account::assist_update_config(
+                    &state.http_client,
+                    &sess,
+                    node_id,
+                    &node_key,
+                    Some(false),
+                    false,
+                    None,
+                )
+                .await;
+                let comp_note = match comp_res {
+                    Ok(_) => "已回退本次新开启的服务端接收协助开关",
+                    Err(_) => "回退服务端接收协助开关失败，请手动关闭并重试",
+                };
+                return Err(format!("{err_msg}（{comp_note}）"));
+            }
+            return Err(err_msg);
         }
     } else if assist_enabled == Some(false) && close_host == Some(true) {
         let host_on = state.config.lock().unwrap().host_enabled;

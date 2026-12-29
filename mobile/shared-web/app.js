@@ -734,6 +734,13 @@ function findVerifiedOwnedAccountDevice(device) {
   const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
   if (localKey && accKey && localKey !== accKey) return null;
   if (!device.accountDevice && (!localKey || !accKey)) return null;
+  // C05: Reject if product deviceId or bindingGeneration changed from the opened detail snapshot.
+  const snapDeviceId = String(device.deviceId || '').trim();
+  const accDeviceId = String(ad.deviceId || '').trim();
+  if (snapDeviceId && accDeviceId && snapDeviceId !== accDeviceId) return null;
+  const snapGen = Number(device.bindingGeneration) || 0;
+  const accGen = Number(ad.bindingGeneration) || 0;
+  if (snapGen > 0 && accGen > 0 && snapGen !== accGen) return null;
   return ad;
 }
 
@@ -856,6 +863,9 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
         updateIOSHelperNodeUI();
         synced = data.devices.map((d) => ({
           id: String(d.id),
+          deviceId: d.deviceId || '',
+          bindingGeneration: Number(d.bindingGeneration) || 0,
+          nodeKey: d.nodeKey || '',
           hostName: d.givenName || d.hostname || '未命名设备',
           dnsName: d.dnsName || '',
           os: d.os || '', // Do not fabricate 'windows' when backend omits os

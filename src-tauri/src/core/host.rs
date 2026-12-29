@@ -155,23 +155,8 @@ impl HostManager {
                 }
                 Ok(None) | Err(_) => {
                     let _ = child.kill();
-                    // Bounded wait (up to 3s) so an unresponsive child cannot freeze the UI/command thread.
-                    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-                    loop {
-                        match child.try_wait() {
-                            Ok(Some(_)) => {
-                                stopped = true;
-                                break;
-                            }
-                            Ok(None) if std::time::Instant::now() < deadline => {
-                                std::thread::sleep(Duration::from_millis(50));
-                            }
-                            _ => {
-                                stopped = false;
-                                break;
-                            }
-                        }
-                    }
+                    // Managed child was explicitly killed by us; exiting (even via signal) counts as stopped.
+                    stopped = wait_child_bounded(&mut child, Duration::from_secs(3), false);
                 }
             }
         }
@@ -195,7 +180,18 @@ impl HostManager {
                 }
                 #[cfg(target_os = "windows")]
                 cmd.creation_flags(CREATE_NO_WINDOW);
-                stopped = matches!(cmd.status(), Ok(st) if st.success());
+                // C07: Apply bounded wait to the fallback stop command as well.
+                stopped = match cmd.spawn() {
+                    Ok(mut helper) => {
+                        let ok = wait_child_bounded(&mut helper, Duration::from_secs(3), true);
+                        if !ok {
+                            let _ = helper.kill();
+                            let _ = helper.try_wait();
+                        }
+                        ok
+                    }
+                    Err(_) => false,
+                };
             }
         }
 
@@ -203,6 +199,19 @@ impl HostManager {
             self.started_by_us = false;
         }
         stopped
+    }
+}
+
+fn wait_child_bounded(child: &mut Child, timeout: Duration, require_success: bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return !require_success || status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => return false,
+        }
     }
 }
 

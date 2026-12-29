@@ -61,6 +61,8 @@ const state = {
 function bumpDesktopContextEpoch() {
   state.contextEpoch += 1;
   state.assistSelfSeq += 1;
+  state.accountSessionSeq = (state.accountSessionSeq || 0) + 1;
+  state.accountDevicesSeq = (state.accountDevicesSeq || 0) + 1;
   if (typeof desktopAssistExpiryTimer !== 'undefined' && desktopAssistExpiryTimer) {
     clearTimeout(desktopAssistExpiryTimer);
     desktopAssistExpiryTimer = null;
@@ -408,11 +410,14 @@ function formatRouteLabel(device) {
 function findOwnedAccountDevice(device) {
   if (!device || !Array.isArray(state.accountDevices) || !state.accountDevices.length) return null;
   const numId = Number(device.id);
-  const dns = String(device.dnsName || '').replace(/\.$/, '').toLowerCase();
-  return state.accountDevices.find((ad) => (
-    (Number.isFinite(numId) && numId > 0 && Number(ad.id) === numId) ||
-    (dns && String(ad.dnsName || '').replace(/\.$/, '').toLowerCase() === dns)
-  )) || null;
+  if (!Number.isFinite(numId) || numId <= 0) return null;
+  // C05: Match strictly by numeric node ID + publicKey/nodeKey when present. Never infer ownership by DNS alone.
+  const ad = state.accountDevices.find((item) => Number(item.id) === numId);
+  if (!ad) return null;
+  const localKey = String(device.publicKey || device.nodeKey || '').trim().toLowerCase();
+  const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
+  if (localKey && accKey && localKey !== accKey) return null;
+  return ad;
 }
 
 // --- Navigation & Views ---
@@ -497,7 +502,12 @@ async function connectToDevice(device) {
   if (state.connectingIds.has(key)) return;
 
   const expectedEpoch = state.contextEpoch;
-  const expectedPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
+  const expectedPubKey = String(device.publicKey || device.nodeKey || latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
+  const initPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
+  if (expectedPubKey && initPubKey && initPubKey !== expectedPubKey) {
+    showToast('目标设备身份已变化，请重新选择');
+    return;
+  }
   const sess = getDeviceSessionInfo(latest);
 
   state.connectingIds.add(key);
@@ -1043,13 +1053,21 @@ function renderAccountUI() {
 }
 
 async function loadAccountSession(refreshRemote = false) {
+  state.accountSessionSeq = (state.accountSessionSeq || 0);
+  state.accountDevicesSeq = (state.accountDevicesSeq || 0);
+  const epoch = state.contextEpoch;
+  const sessSeq = (state.accountSessionSeq += 1);
   try {
     const sess = await invoke('account_get_session', { refresh: refreshRemote });
+    // C06: Discard stale session responses after logout/account switch or newer request.
+    if (epoch !== state.contextEpoch || sessSeq !== state.accountSessionSeq) return;
     state.account = sess || { loggedIn: false };
     renderAccountUI();
     if (state.account.loggedIn) {
+      const devSeq = (state.accountDevicesSeq += 1);
       invoke('account_list_devices')
         .then((devs) => {
+          if (epoch !== state.contextEpoch || devSeq !== state.accountDevicesSeq || !state.account.loggedIn) return;
           if (Array.isArray(devs)) {
             state.accountDevices = devs;
             state.account.devicesCount = devs.length;
@@ -1064,6 +1082,7 @@ async function loadAccountSession(refreshRemote = false) {
       $('sidebar-assist-badge').classList.add('hidden');
     }
   } catch (err) {
+    if (epoch !== state.contextEpoch || sessSeq !== state.accountSessionSeq) return;
     console.warn('loadAccountSession failed:', err);
   }
 }
@@ -1596,8 +1615,13 @@ function setupEvents() {
   $('btn-account-logout').addEventListener('click', async () => {
     const ok = await confirmAction('退出账号？', '退出后将清除本机登录状态并退出当前分组网络。', '退出账号', '取消', true);
     if (!ok) return;
+    let cleanupErr = null;
     try {
       await invoke('account_logout', { disconnectNetwork: true });
+    } catch (err) {
+      cleanupErr = stripErrorPrefix(err);
+    } finally {
+      // Backend always clears local session before network cleanup; keep UI in sync.
       bumpDesktopContextEpoch();
       state.account = { loggedIn: false };
       state.accountDevices = [];
@@ -1605,10 +1629,8 @@ function setupEvents() {
       renderAccountUI();
       showSettingsSub(null);
       await refresh(true);
-      showToast('已退出账号');
-    } catch (err) {
-      showToast(`退出失败: ${stripErrorPrefix(err)}`);
     }
+    showToast(cleanupErr || '已退出账号', cleanupErr ? 5000 : 2800);
   });
 
   // Assist controls

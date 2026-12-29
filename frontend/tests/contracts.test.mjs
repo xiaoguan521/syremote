@@ -290,3 +290,84 @@ test('A06: stale assist_get_self response from account A must not overwrite acco
   assert.equal(h.eval('state.account.username'), 'bob');
   assert.equal(h.eval('state.assistSelf.partnerId'), '222222222', 'stale account A assistSelf must NOT overwrite account B');
 });
+
+test('C05: desktop connectToDevice rejects target replaced before clicking connect from detail snapshot', async () => {
+  const openedUrls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'open_device') openedUrls.push(args.rawUrl);
+    return { opened: true };
+  });
+  h.eval(`
+    const pcA = { id: 'n1', publicKey: 'nodekey:AAA', hostName: 'pc-a', online: true, probe: { reachable: true, url: 'https://pc-a.example.test:443', activeSessions: 0 } };
+    state.devices = [pcA];
+    openDeviceDetail(pcA);
+    // Replace directory entry BEFORE clicking connect.
+    state.devices = [{ id: 'n1', publicKey: 'nodekey:BBB', hostName: 'pc-b', online: true, probe: { reachable: true, url: 'https://pc-b.example.test:7443', activeSessions: 0 } }];
+  `);
+  await h.eval(`connectToDevice(state.detailDevice)`);
+  assert.equal(openedUrls.length, 0, 'must NOT open replaced device using stale detail snapshot');
+});
+
+test('C05: desktop findOwnedAccountDevice rejects conflicting nodeKey and DNS-only fallback', () => {
+  const h = createDesktopHarness();
+  const res = h.eval(`
+    state.account = { loggedIn: true, username: 'alice' };
+    state.accountDevices = [{ id: 11, nodeKey: 'nodekey:AAA', dnsName: 'dup.example.test', givenName: 'dev-a' }];
+    [
+      findOwnedAccountDevice({ id: '11', publicKey: 'nodekey:BBB', dnsName: 'other.example.test' }),
+      findOwnedAccountDevice({ id: '99', publicKey: 'nodekey:ZZZ', dnsName: 'dup.example.test' }),
+    ]
+  `);
+  assert.equal(res[0], null, 'same ID with different publicKey must NOT match');
+  assert.equal(res[1], null, 'DNS-only match must NOT infer ownership');
+});
+
+test('C06: stale loadAccountSession response after logout must not flip loggedIn back to true', async () => {
+  let resolveSession = null;
+  const h = createDesktopHarness((cmd) => {
+    if (cmd === 'account_get_session') {
+      return new Promise((resolve) => { resolveSession = resolve; });
+    }
+    return Promise.resolve([]);
+  });
+  h.eval(`state.account = { loggedIn: true, username: 'alice' };`);
+  const req = h.eval(`loadAccountSession(true)`);
+  assert.equal(typeof resolveSession, 'function');
+
+  h.eval(`
+    bumpDesktopContextEpoch();
+    state.account = { loggedIn: false };
+    state.accountDevices = [];
+  `);
+
+  resolveSession({ loggedIn: true, username: 'alice' });
+  await req;
+  assert.equal(h.eval('state.account.loggedIn'), false, 'stale session response must NOT re-login after logout');
+});
+
+test('C06: stale account_list_devices response from account A must not overwrite account B', async () => {
+  let resolveDevicesA = null;
+  const h = createDesktopHarness((cmd) => {
+    if (cmd === 'account_get_session') {
+      return Promise.resolve({ loggedIn: true, username: 'alice' });
+    }
+    if (cmd === 'account_list_devices') {
+      return new Promise((resolve) => { resolveDevicesA = resolve; });
+    }
+    return Promise.resolve({});
+  });
+  const req = h.eval(`loadAccountSession(true)`);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(typeof resolveDevicesA, 'function');
+
+  h.eval(`
+    bumpDesktopContextEpoch();
+    state.account = { loggedIn: true, username: 'bob' };
+    state.accountDevices = [];
+  `);
+
+  resolveDevicesA([{ id: 1, hostname: 'alice-pc' }]);
+  await new Promise((r) => setTimeout(r, 10));
+  await req;
+  assert.equal(h.eval('state.accountDevices.length'), 0, 'stale account A device list must NOT overwrite account B');
+});
