@@ -534,9 +534,19 @@ button, input, select {
   outline: none;
 }
 
-.partner-input:focus {
+.partner-input::placeholder {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-size: 15px;
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+
+.partner-input:focus,
+.partner-input:focus-visible {
   border-color: var(--primary);
   background: var(--bg-main);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
 }
 
 .assist-next-btn {
