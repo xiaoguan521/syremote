@@ -157,6 +157,10 @@ impl HostManager {
                     let _ = child.kill();
                     // Managed child was explicitly killed by us; exiting (even via signal) counts as stopped.
                     stopped = wait_child_bounded(&mut child, Duration::from_secs(3), false);
+                    if !stopped {
+                        // D04: Retain the handle so subsequent stop retries can still wait on or kill it.
+                        self.child = Some(child);
+                    }
                 }
             }
         }

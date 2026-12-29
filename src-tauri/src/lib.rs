@@ -635,14 +635,14 @@ impl AppState {
         self.start_daemon_directly().await
     }
 
-    async fn ensure_serve(&self) {
+    async fn ensure_serve(&self) -> Result<(), String> {
         let (enabled, ports) = {
             let cfg = self.config.lock().unwrap();
             (cfg.host_enabled, cfg.serve_ports.clone())
         };
         if !enabled {
             *self.last_serve_hint.lock().unwrap() = String::new();
-            return;
+            return Ok(());
         }
 
         // Wait briefly for tailscaled to finish transitioning out of NoState/Starting on boot.
@@ -659,7 +659,7 @@ impl AppState {
                         "NeedsLogin" | "Stopped" | "NeedsMachineAuth"
                     ) {
                         *self.last_serve_hint.lock().unwrap() = String::new();
-                        return;
+                        return Err("网络尚未就绪，暂无法发布本机 HTTPS 转发".to_string());
                     }
                 }
             }
@@ -667,13 +667,15 @@ impl AppState {
         }
 
         let Some(parsed) = ready_status else {
-            *self.last_serve_hint.lock().unwrap() = String::new();
-            return;
+            let msg = "等待网络就绪超时，暂无法发布本机 HTTPS 转发".to_string();
+            *self.last_serve_hint.lock().unwrap() = msg.clone();
+            return Err(msg);
         };
 
         if parsed.cert_domains.is_empty() {
-            *self.last_serve_hint.lock().unwrap() = "控制面未下发 HTTPS 证书域名（CertDomains 为空），tailscale serve 无法启用远程被控 HTTPS 端口；请检查 Headscale 的 MagicDNS/TLS 配置并确认 ACL 放行 443/7443 端口".to_string();
-            return;
+            let msg = "控制面未下发 HTTPS 证书域名（CertDomains 为空），tailscale serve 无法启用远程被控 HTTPS 端口；请检查 Headscale 的 MagicDNS/TLS 配置并确认 ACL 放行 443/7443 端口".to_string();
+            *self.last_serve_hint.lock().unwrap() = msg.clone();
+            return Err(msg);
         }
 
         let mut any_ok = false;
@@ -689,16 +691,19 @@ impl AppState {
 
         if any_ok {
             *self.last_serve_hint.lock().unwrap() = String::new();
-        } else if !last_err.is_empty() {
+            Ok(())
+        } else {
             let first_line = last_err
                 .lines()
                 .last()
                 .unwrap_or(&last_err)
                 .trim()
                 .to_string();
-            *self.last_serve_hint.lock().unwrap() = format!(
+            let msg = format!(
                 "开启被控 HTTPS 转发（tailscale serve）失败：{first_line}（请检查 Headscale HTTPS/MagicDNS 与 ACL 配置）"
             );
+            *self.last_serve_hint.lock().unwrap() = msg.clone();
+            Err(msg)
         }
     }
 
@@ -893,7 +898,10 @@ impl AppState {
                 };
                 return Err(format!("开启本机访问失败：{msg}"));
             }
-            self.ensure_serve().await;
+            if let Err(err) = self.ensure_serve().await {
+                let _ = app.emit("syremote:trigger-refresh", ());
+                return Err(format!("本机远控服务已启动，但发布转发失败：{err}"));
+            }
         } else {
             let serve_err = self.stop_serve().await.err();
             let stop_ok = self.host.lock().unwrap().stop(true);
@@ -1141,7 +1149,9 @@ impl AppState {
 
         if host_enabled {
             let _ = self.start_host_attached();
-            self.ensure_serve().await;
+            if let Err(err) = self.ensure_serve().await {
+                eprintln!("[syremote] enroll ensure_serve warning: {err}");
+            }
         }
 
         Ok(self.get_status_internal(app).await)
@@ -1638,7 +1648,7 @@ async fn account_logout(
     app: AppHandle,
     disconnect_network: Option<bool>,
 ) -> Result<StatusResponse, String> {
-    account::clear_session(&state.paths.session_file);
+    account::clear_session(&state.paths.session_file)?;
     *state.account_session.lock().unwrap() = None;
 
     let mut cleanup_errs = Vec::new();
@@ -1736,13 +1746,15 @@ async fn assist_update_config(
     let sess = state.require_session()?;
     let (node_id, node_key) = state.local_self_identity().await?;
 
-    // C07: Capture prior server-side assistEnabled state so local-start failure only
-    // compensates when this operation newly flipped it from false -> true.
+    // D04: Require known prior server-side assistEnabled state before mutating when enabling,
+    // so compensation only reverts a transition this call actually performed.
     let prev_assist_enabled = if assist_enabled == Some(true) {
-        account::assist_get_self(&state.http_client, &sess, node_id, &node_key)
-            .await
-            .ok()
-            .map(|r| r.assist_enabled)
+        Some(
+            account::assist_get_self(&state.http_client, &sess, node_id, &node_key)
+                .await
+                .map_err(|e| format!("无法核对当前服务端协助状态，已中止开启：{e}"))?
+                .assist_enabled,
+        )
     } else {
         None
     };
@@ -1772,8 +1784,7 @@ async fn assist_update_config(
                 };
                 Some(format!("本机远控服务启动失败：{msg}"))
             } else {
-                state.ensure_serve().await;
-                None
+                state.ensure_serve().await.err()
             }
         };
         if let Some(err_msg) = local_err {
@@ -2049,7 +2060,9 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
                 let res = state_boot.start_service().await;
                 if res.success && host_enabled && !expired {
                     let _ = state_boot.start_host_attached();
-                    state_boot.ensure_serve().await;
+                    if let Err(err) = state_boot.ensure_serve().await {
+                        eprintln!("[syremote] boot ensure_serve warning: {err}");
+                    }
                 }
             } else if state_boot.get_service_status().await == "RUNNING"
                 && host_enabled

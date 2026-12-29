@@ -114,6 +114,10 @@ pub struct EnrollKeyResponse {
 pub struct AccountDeviceInfo {
     pub id: u64,
     #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub binding_generation: u64,
+    #[serde(default)]
     pub hostname: String,
     #[serde(default)]
     pub given_name: String,
@@ -258,8 +262,12 @@ pub fn save_session(path: &Path, session: &AccountSession) -> std::io::Result<()
     Ok(())
 }
 
-pub fn clear_session(path: &Path) {
-    let _ = fs::remove_file(path);
+pub fn clear_session(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("删除本机会话文件失败: {err}")),
+    }
 }
 
 async fn parse_response<T: for<'de> Deserialize<'de>>(
@@ -591,7 +599,7 @@ mod tests {
         let pub_json = serde_json::to_string(&public).unwrap();
         assert!(!pub_json.contains("secret-bearer-token"));
 
-        clear_session(&file);
+        clear_session(&file).unwrap();
         assert!(load_session(&file).is_none());
     }
 }

@@ -83,6 +83,7 @@ function createDesktopHarness(invokeImpl = async () => ({})) {
     getElementById: getEl,
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (_ns, tag) => new FakeElement(tag),
+    querySelector: () => null,
     querySelectorAll: () => [],
     addEventListener() {},
   };
@@ -106,6 +107,7 @@ function createDesktopHarness(invokeImpl = async () => ({})) {
     document,
     localStorage: storage,
     CSS: { escape: (s) => s },
+    HTMLDialogElement: { prototype: {} },
     URL,
     console: { log() {}, warn() {}, error() {} },
     setTimeout: (fn, ms, ...args) => {
@@ -370,4 +372,85 @@ test('C06: stale account_list_devices response from account A must not overwrite
   await new Promise((r) => setTimeout(r, 10));
   await req;
   assert.equal(h.eval('state.accountDevices.length'), 0, 'stale account A device list must NOT overwrite account B');
+});
+
+test('D01: IPC rejection on account_logout keeps logged-in UI state (only local-cleared errors log out)', async () => {
+  const h = createDesktopHarness(async (cmd) => {
+    if (cmd === 'account_logout') {
+      throw new Error('IPC transport rejected before command ran');
+    }
+    if (cmd === 'account_get_session') {
+      return { loggedIn: true, username: 'alice' };
+    }
+    return {};
+  });
+  h.eval(`
+    state.account = { loggedIn: true, username: 'alice' };
+    confirmAction = async () => true;
+    setupEvents();
+  `);
+  const logoutBtn = h.getEl('btn-account-logout');
+  const handlers = logoutBtn.listeners.get('click') || [];
+  assert.ok(handlers.length > 0, 'logout handler should be bound');
+  await handlers[0]();
+  assert.equal(h.eval('state.account.loggedIn'), true, 'IPC failure before logout executed must NOT force loggedIn=false');
+});
+
+test('D01: stale assist_update_config response after logout must not write state.assistSelf', async () => {
+  let resolveUpdate = null;
+  const h = createDesktopHarness((cmd) => {
+    if (cmd === 'assist_update_config') {
+      return new Promise((resolve) => { resolveUpdate = resolve; });
+    }
+    return Promise.resolve({});
+  });
+  h.eval(`
+    state.account = { loggedIn: true, username: 'alice' };
+    state.config = { hostEnabled: true };
+    state.assistSelf = { partnerId: '111111111', assistEnabled: true };
+  `);
+  const req = h.eval(`updateAssistConfigWithGuard({ assistEnabled: false, refreshCode: false, customCode: null, closeHost: false })`);
+  assert.equal(typeof resolveUpdate, 'function');
+
+  h.eval(`
+    bumpDesktopContextEpoch();
+    state.account = { loggedIn: false };
+    state.assistSelf = null;
+  `);
+  resolveUpdate({ partnerId: '111111111', assistEnabled: false });
+  await req;
+  assert.equal(h.eval('state.assistSelf'), null, 'stale assist_update_config response must NOT overwrite null after logout');
+});
+
+test('D03: desktop findOwnedAccountDevice returns null when server has nodeKey but local lacks key', () => {
+  const h = createDesktopHarness();
+  const res = h.eval(`
+    state.account = { loggedIn: true, username: 'alice' };
+    state.accountDevices = [{ id: 11, nodeKey: 'nodekey:AAA', givenName: 'dev-a' }];
+    findOwnedAccountDevice({ id: '11', hostName: 'dev-a' });
+  `);
+  assert.equal(res, null, 'missing local publicKey must NOT match an account device that has nodeKey');
+});
+
+test('D03: desktop DELETE aborts if nodeKey changed during confirmAction', async () => {
+  let deleteCalls = 0;
+  const h = createDesktopHarness(async (cmd) => {
+    if (cmd === 'account_delete_device') deleteCalls += 1;
+    return {};
+  });
+  h.eval(`
+    state.account = { loggedIn: true, username: 'alice' };
+    state.accountDevices = [{ id: 11, nodeKey: 'nodekey:AAA', givenName: 'dev-a' }];
+    state.detailDevice = { id: '11', publicKey: 'nodekey:AAA', hostName: 'dev-a' };
+    confirmAction = async () => {
+      state.accountDevices = [{ id: 11, nodeKey: 'nodekey:BBB', givenName: 'dev-b' }];
+      return true;
+    };
+    setupEvents();
+  `);
+  const delBtn = h.getEl('detail-delete-btn');
+  const handlers = delBtn.listeners.get('click') || [];
+  assert.ok(handlers.length > 0);
+  await handlers[0]();
+  assert.equal(deleteCalls, 0, 'DELETE must NOT fire when nodeKey changed during confirmation');
 });

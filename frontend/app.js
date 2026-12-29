@@ -411,11 +411,12 @@ function findOwnedAccountDevice(device) {
   if (!device || !Array.isArray(state.accountDevices) || !state.accountDevices.length) return null;
   const numId = Number(device.id);
   if (!Number.isFinite(numId) || numId <= 0) return null;
-  // C05: Match strictly by numeric node ID + publicKey/nodeKey when present. Never infer ownership by DNS alone.
+  // C05/D03: Match strictly by numeric node ID + publicKey/nodeKey. Never infer ownership by DNS or incomplete key.
   const ad = state.accountDevices.find((item) => Number(item.id) === numId);
   if (!ad) return null;
   const localKey = String(device.publicKey || device.nodeKey || '').trim().toLowerCase();
   const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
+  if (accKey && !localKey) return null;
   if (localKey && accKey && localKey !== accKey) return null;
   return ad;
 }
@@ -1267,6 +1268,18 @@ function renderAssistView() {
   }
 }
 
+async function updateAssistConfigWithGuard(payload) {
+  const epoch = state.contextEpoch;
+  const seq = (state.assistSelfSeq += 1);
+  const res = await invoke('assist_update_config', payload);
+  // D01: Never write assistSelf or emit UI success from a stale/post-logout write response.
+  if (epoch !== state.contextEpoch || seq !== state.assistSelfSeq || !state.account || !state.account.loggedIn) {
+    return { stale: true, res: null };
+  }
+  state.assistSelf = res;
+  return { stale: false, res };
+}
+
 async function loadAssistSelf(silent = false) {
   if (!state.account || !state.account.loggedIn) return;
   const epoch = state.contextEpoch;
@@ -1615,13 +1628,19 @@ function setupEvents() {
   $('btn-account-logout').addEventListener('click', async () => {
     const ok = await confirmAction('退出账号？', '退出后将清除本机登录状态并退出当前分组网络。', '退出账号', '取消', true);
     if (!ok) return;
+    let localCleared = false;
     let cleanupErr = null;
     try {
       await invoke('account_logout', { disconnectNetwork: true });
+      localCleared = true;
     } catch (err) {
       cleanupErr = stripErrorPrefix(err);
-    } finally {
-      // Backend always clears local session before network cleanup; keep UI in sync.
+      // Only treat as logged out when backend explicitly confirmed local session was cleared.
+      if (cleanupErr.includes('已退出账号')) {
+        localCleared = true;
+      }
+    }
+    if (localCleared) {
       bumpDesktopContextEpoch();
       state.account = { loggedIn: false };
       state.accountDevices = [];
@@ -1629,8 +1648,11 @@ function setupEvents() {
       renderAccountUI();
       showSettingsSub(null);
       await refresh(true);
+      showToast(cleanupErr || '已退出账号', cleanupErr ? 5000 : 2800);
+    } else {
+      showToast(`退出失败: ${cleanupErr || '请重试'}`, 4500);
+      await loadAccountSession(false);
     }
-    showToast(cleanupErr || '已退出账号', cleanupErr ? 5000 : 2800);
   });
 
   // Assist controls
@@ -1671,12 +1693,13 @@ function setupEvents() {
     );
     if (!ok) return;
     try {
-      state.assistSelf = await invoke('assist_update_config', {
+      const out = await updateAssistConfigWithGuard({
         assistEnabled: true,
         refreshCode: false,
         customCode: null,
         closeHost: false,
       });
+      if (out.stale) return;
       await refresh(true);
       renderAssistView();
       showToast('已开启接收协助');
@@ -1698,12 +1721,13 @@ function setupEvents() {
       );
     }
     try {
-      state.assistSelf = await invoke('assist_update_config', {
+      const out = await updateAssistConfigWithGuard({
         assistEnabled: false,
         refreshCode: false,
         customCode: null,
         closeHost,
       });
+      if (out.stale) return;
       state.assistCodeVisible = false;
       await refresh(true);
       renderAssistView();
@@ -1735,12 +1759,13 @@ function setupEvents() {
 
   $('btn-assist-refresh').addEventListener('click', async () => {
     try {
-      state.assistSelf = await invoke('assist_update_config', {
+      const out = await updateAssistConfigWithGuard({
         assistEnabled: null,
         refreshCode: true,
         customCode: null,
         closeHost: false,
       });
+      if (out.stale) return;
       renderAssistView();
       showToast('已刷新验证码');
     } catch (err) {
@@ -1814,12 +1839,13 @@ function setupEvents() {
   $('assist-custom-cancel-btn').addEventListener('click', () => customDlg.close());
   $('btn-assist-restore-random').addEventListener('click', async () => {
     try {
-      state.assistSelf = await invoke('assist_update_config', {
+      const out = await updateAssistConfigWithGuard({
         assistEnabled: null,
         refreshCode: true,
         customCode: '',
         closeHost: false,
       });
+      if (out.stale) return;
       customDlg.close();
       renderAssistView();
       showToast('已恢复 6 位随机验证码');
@@ -1838,12 +1864,13 @@ function setupEvents() {
     }
     errEl.hidden = true;
     try {
-      state.assistSelf = await invoke('assist_update_config', {
+      const out = await updateAssistConfigWithGuard({
         assistEnabled: null,
         refreshCode: false,
         customCode: val,
         closeHost: false,
       });
+      if (out.stale) return;
       customDlg.close();
       renderAssistView();
       showToast('已保存自定义密码');
@@ -1871,6 +1898,10 @@ function setupEvents() {
     const dev = state.detailDevice;
     const owned = findOwnedAccountDevice(dev);
     if (!owned) return;
+    const snapEpoch = state.contextEpoch;
+    const snapKey = String(owned.nodeKey || owned.publicKey || dev.publicKey || dev.nodeKey || '').trim().toLowerCase();
+    const snapDeviceId = String(owned.deviceId || '').trim();
+    const snapGen = Number(owned.bindingGeneration) || 0;
     detailDlg.close();
     const ok = await confirmAction(
       `移除设备「${dev.hostName || owned.givenName}」？`,
@@ -1880,8 +1911,30 @@ function setupEvents() {
       true,
     );
     if (!ok) return;
+    if (snapEpoch !== state.contextEpoch) {
+      showToast('账号上下文已变化，已取消移除');
+      return;
+    }
+    const latestOwned = findOwnedAccountDevice(dev);
+    if (!latestOwned) {
+      showToast('设备状态已变化，请刷新后重试');
+      return;
+    }
+    const latestKey = String(latestOwned.nodeKey || latestOwned.publicKey || '').trim().toLowerCase();
+    if (snapKey && latestKey !== snapKey) {
+      showToast('设备身份已变化，已取消移除');
+      return;
+    }
+    if (snapDeviceId && String(latestOwned.deviceId || '').trim() !== snapDeviceId) {
+      showToast('设备绑定已变化，已取消移除');
+      return;
+    }
+    if (snapGen > 0 && (Number(latestOwned.bindingGeneration) || 0) !== snapGen) {
+      showToast('设备绑定代次已变化，已取消移除');
+      return;
+    }
     try {
-      await invoke('account_delete_device', { nodeId: owned.id });
+      await invoke('account_delete_device', { nodeId: latestOwned.id });
       showToast('已移除设备');
       await loadAccountSession(true);
       await refresh(true);

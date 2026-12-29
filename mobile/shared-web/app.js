@@ -734,13 +734,13 @@ function findVerifiedOwnedAccountDevice(device) {
   const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
   if (localKey && accKey && localKey !== accKey) return null;
   if (!device.accountDevice && (!localKey || !accKey)) return null;
-  // C05: Reject if product deviceId or bindingGeneration changed from the opened detail snapshot.
+  // C05/D03: Reject if product deviceId or bindingGeneration changed OR disappeared from the opened snapshot.
   const snapDeviceId = String(device.deviceId || '').trim();
   const accDeviceId = String(ad.deviceId || '').trim();
-  if (snapDeviceId && accDeviceId && snapDeviceId !== accDeviceId) return null;
+  if (snapDeviceId && accDeviceId !== snapDeviceId) return null;
   const snapGen = Number(device.bindingGeneration) || 0;
   const accGen = Number(ad.bindingGeneration) || 0;
-  if (snapGen > 0 && accGen > 0 && snapGen !== accGen) return null;
+  if (snapGen > 0 && accGen !== snapGen) return null;
   return ad;
 }
 

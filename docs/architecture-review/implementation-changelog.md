@@ -1,27 +1,29 @@
 # 整改变更日志
 
-## 第三轮复审修复（2026-12-29，依据 `GEMINI_REVIEW_3.md`）
-
-### `syremote/syremote`
-- `src-tauri/src/lib.rs`
-  - **C01**：处理 `enforce_relay_quota_expiry`、`disconnect`、`logout`、`account_logout` 四处 `stop_serve()` 的 `Result`，记录失败但不跳过后续清理。
-  - **C07**：`assist_update_config` 开启前先读取服务端原 `assist_enabled`，仅当从 `false` 变为 `true` 且本地启动失败时才补偿回退。
-- `src-tauri/src/core/host.rs`
-  - **C07**：抽取 `wait_child_bounded(child, timeout, require_success)`，托管子进程与备用 `cmd.arg("stop")` 均采用 3s 有界等待。
-- `frontend/app.js`
-  - **C05**：`findOwnedAccountDevice` 移除仅凭 DNS 推断归属的回退并校验公钥/`nodeKey`；`connectToDevice` 使用传入详情快照的 `publicKey`/`nodeKey` 校验目标是否被点击前替换。
-  - **C06**：`loadAccountSession` 与 `account_list_devices` 增加 `contextEpoch` + 独立请求序号校验，`bumpDesktopContextEpoch()` 同步递增。
-- `mobile/shared-web/app.js`
-  - **C05**：`refreshIOSOrPWA` 保留 `deviceId`、`bindingGeneration`、`nodeKey`；`findVerifiedOwnedAccountDevice` 核对绑定代次与产品 ID 未变化。
-- `mobile/android/app/src/main/java/com/xiaoguan521/syremote/MainActivity.kt`
-  - **C08**：`vpnConsentLauncher` 仅在 `pendingAfterVpnPermission != null` 时才启动 `SyRemoteVpnService`。
-- `frontend/tests/contracts.test.mjs` & `mobile/shared-web/tests/contracts.test.mjs`
-  - 新增 C05（3 例）、C06（2 例）永久回归测试（共 26 项）。
+## 第四轮复审修复（2026-12-29，依据 `GEMINI_REVIEW_4.md`）
 
 ### `headscale/headscale`
 - `hscontrol/syremote/service.go`
-  - **C02**：`AutoMigrate` 建部分唯一索引前检测存量重复有效绑定并返回 `errDuplicateActiveBinding` 冲突报告。
-  - **C03**：新增 `isNodeRemoving()`，`UpdateAssistConfig` 拒绝在删除中节点开启接收协助（409 `DEVICE_REMOVING`）。
-  - **C04**：`ListDevices` 与 `ensureProductBinding` 复核 `b.NodeKey` 与当前节点 `NodeKey` 一致性。
+  - **D02**：`GetAssistSelf` 拒绝移除中节点重建 `AssistDevice`；`ConnectAssist` 检查发起端和目标端移除状态，区分 `gorm.ErrRecordNotFound` 与数据库错误。
+  - **D03**：新增 `isBindingKeyValid(storedKey, curKey)` 要求双方均非空且一致，统一用于 `ListDevices` 与 `ensureProductBinding`。
+  - **D05**：`AutoMigrate` 重复绑定冲突报告限制最多展示前 10 个节点 ID。
 - `hscontrol/syremote/service_test.go`
-  - 新增 `TestService_C02_AutoMigrateDetectsDuplicateActiveBindings`、`TestService_C03_DeletingNodeRejectsReEnableAssist`、`TestService_C04_NodeKeyMismatchDoesNotReturnBinding`。
+  - 新增 `TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate`、`TestService_D03_EmptyStoredNodeKeyDoesNotReturnBinding`。
+
+### `syremote/syremote`
+- `frontend/app.js`
+  - **D01**：`btn-account-logout` 移除 `finally` 无条件退出，仅在正常返回或明确包含「已退出账号」时清空登录态，否则保留状态并重查会话。
+  - **D01**：新增 `updateAssistConfigWithGuard()` 保护全部 5 处 `assist_update_config` 写请求，丢弃过期响应。
+  - **D03**：`findOwnedAccountDevice` 在服务端有 `nodeKey` 而本地缺密钥时返回 `null`；`detail-delete-btn` 在确认后复核上下文代次、公钥、`deviceId`、`bindingGeneration`。
+- `mobile/shared-web/app.js`
+  - **D03**：`findVerifiedOwnedAccountDevice` 在确认期间 `deviceId` 或 `bindingGeneration` 消失/改变时返回 `null` 中止删除/重命名。
+- `src-tauri/src/core/account.rs`
+  - **D01**：`clear_session()` 返回 `Result<(), String>`，`NotFound` 视为已清理，其余错误透传。
+  - **D03**：`AccountDeviceInfo` 补齐可选字段 `device_id`、`binding_generation`。
+- `src-tauri/src/core/host.rs`
+  - **D04**：`stop()` 中托管子进程 3s 超时后放回 `self.child = Some(child)` 保留重试句柄。
+- `src-tauri/src/lib.rs`
+  - **D04**：`ensure_serve()` 返回 `Result<(), String>`；`assist_update_config` 前态读取失败时中止开启。
+  - **D01**：`account_logout` 检查 `clear_session()` 返回值。
+- `frontend/tests/contracts.test.mjs` & `mobile/shared-web/tests/contracts.test.mjs`
+  - 新增 D01（2 例）、D03（3 例）永久回归测试（共 31 项）。
