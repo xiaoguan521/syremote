@@ -45,6 +45,9 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
             private set
 
         @Volatile
+        var statusListener: (() -> Unit)? = null
+
+        @Volatile
         private var engineBoundLatch: CountDownLatch = CountDownLatch(1)
 
         fun resetBindLatchIfNotActive() {
@@ -55,13 +58,14 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
 
         fun awaitEngineBound(timeoutMs: Long): Boolean {
             return try {
-                engineBoundLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                engineBoundLatch.await(timeoutMs, TimeUnit.MILLISECONDS) && activeInstance?.engineReady == true
             } catch (_: InterruptedException) {
                 false
             }
         }
     }
 
+    @Volatile private var engineReady = false
     private var activeTunPfd: ParcelFileDescriptor? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -115,10 +119,17 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
                 val host = Build.MODEL.replace(Regex("[^a-zA-Z0-9-]"), "-").lowercase().ifBlank { "syremote-android" }
                 Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
                 Syremotets.init(dataDir, host, this)
+                if (intent == null) {
+                    // Android restarted the existing foreground service.
+                    check(prepare(this) == null)
+                    Syremotets.notifyVPNGranted()
+                }
+                engineReady = true
                 engineBoundLatch.countDown()
-                Syremotets.notifyVPNGranted()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize embedded Tailscale engine", e)
+                engineReady = false
+                stopSelf(startId)
                 engineBoundLatch.countDown()
             }
         }
@@ -132,6 +143,8 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
             try {
                 Syremotets.disconnect()
             } catch (_: Exception) {
+            } finally {
+                statusListener?.invoke()
             }
         }
         closeVPN()
@@ -278,6 +291,7 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
         activeTunPfd = null
 
         val fd = pfd.detachFd()
+        mainHandler.post { statusListener?.invoke() }
         return fd.toLong()
     }
 

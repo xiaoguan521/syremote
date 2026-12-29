@@ -102,8 +102,8 @@ class RemoteViewerActivity : AppCompatActivity() {
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
-                    // Grant audio/video/protected-media permissions for WebRTC remote session
-                    request.grant(request.resources)
+                    // Receive-only viewer never needs local capture permissions.
+                    request.deny()
                 }
             }
         }

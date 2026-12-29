@@ -40,6 +40,8 @@ private struct DashboardWebView: UIViewRepresentable {
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
         context.coordinator.webView = wv
+        NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.didBecomeActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
 
         if let wwwURL = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "www") {
             wv.loadFileURL(wwwURL, allowingReadAccessTo: wwwURL.deletingLastPathComponent())
@@ -55,6 +57,10 @@ private struct DashboardWebView: UIViewRepresentable {
 
         init(onOpenRemote: @escaping (RemoteSessionTarget) -> Void) {
             self.onOpenRemote = onOpenRemote
+        }
+
+        @objc func didBecomeActive() {
+            webView?.evaluateJavaScript("window.__syremoteRefresh?.()")
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -77,10 +83,18 @@ private struct DashboardWebView: UIViewRepresentable {
                         self.resolve(id: id, ok: false, value: "控制链接必须为有效的 HTTPS (443/7443) 地址")
                     }
 
+                case "openSettings":
+                    let opened = await UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                    self.resolve(id: id, ok: opened, value: opened)
+
                 case "openTailscaleApp":
                     if let tsURL = URL(string: "tailscale://"), UIApplication.shared.canOpenURL(tsURL) {
-                        await UIApplication.shared.open(tsURL)
-                        self.resolve(id: id, ok: true, value: ["opened": true])
+                        let opened = await UIApplication.shared.open(tsURL)
+                        if opened {
+                            self.resolve(id: id, ok: true, value: ["opened": true])
+                        } else {
+                            self.resolve(id: id, ok: false, value: "请手动打开 Tailscale 并连接 VPN")
+                        }
                     } else {
                         self.resolve(id: id, ok: false, value: "未安装官方 Tailscale App")
                     }

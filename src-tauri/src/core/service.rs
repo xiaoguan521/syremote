@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub const SERVICE_NAME: &str = "SyRemoteNet";
 pub const SOCKET_PIPE: &str = r"\\.\pipe\ProtectedPrefix\Administrators\SyRemote\tailscaled";
-pub const MACOS_SOCKET_PATH: &str = "/tmp/syremote-tailscaled.sock";
-pub const MACOS_PID_PATH: &str = "/tmp/syremote-tailscaled.pid";
+pub const MACOS_SOCKET_PATH: &str = "/var/run/syremote-tailscaled.sock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +130,9 @@ impl AppPaths {
             config_file: data_dir.join("config.json"),
             session_file: data_dir.join("account-session.json"),
             quota_file: data_dir.join("quota.json"),
+            #[cfg(target_os = "macos")]
+            log_file: PathBuf::from("/var/log/syremote-tailscaled.log"),
+            #[cfg(not(target_os = "macos"))]
             log_file: data_dir.join("logs").join("tailscaled.log"),
             host_log_file: data_dir.join("logs").join("tailremote.log"),
             data_dir,

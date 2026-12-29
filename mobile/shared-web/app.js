@@ -12,6 +12,7 @@ const SAVED_HOSTS_KEY = 'syremote-ios-hosts';
 const HS_SYNC_KEY = 'syremote-ios-hs-sync';
 const ACCOUNT_KEY = 'syremote-mobile-account-v1';
 const RECENT_PARTNERS_KEY_V2_PREFIX = 'syremote-mobile-recent-partners-v2:';
+const VPN_OFFERED_KEY = 'syremote-vpn-offered-v1';
 const IOS_HELPER_NODE_KEY = 'syremote-ios-helper-node-id';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -58,7 +59,7 @@ function callIOS(action, payload = {}) {
 }
 
 function callAndroidAsync(methodName, ...args) {
-  const vpn = methodName === 'enrollWithOp' || methodName === 'connectWithOp';
+  const vpn = methodName === 'prepareVpnWithOp' || methodName === 'enrollWithOp' || methodName === 'connectWithOp';
   return new Promise((resolve, reject) => {
     const id = `and_${nativeSeq++}`;
     nativePending.set(id, { resolve, reject });
@@ -86,6 +87,9 @@ const state = {
   config: {},
   quota: null,
   vpnRunning: false,
+  vpnError: '',
+  syncError: '',
+  resumeVpn: false,
   vpnBusy: false,
   refreshing: false,
   offlineOpen: false,
@@ -235,6 +239,8 @@ function getAndroidHelperIdentity() {
 }
 
 function bumpContextEpoch() {
+  state.vpnError = state.syncError = '';
+  state.resumeVpn = false;
   state.contextEpoch += 1;
   return state.contextEpoch;
 }
@@ -716,11 +722,21 @@ function renderDevices() {
       btn.addEventListener('click', () => switchTab('tab-me', 'account'));
     } else if (platform === 'android' && state.account.loggedIn && !state.vpnRunning) {
       h.textContent = state.vpnBusy ? '正在申请 VPN 并接入...' : '本机尚未接入网络';
-      p.textContent = '授权 VPN 后即可自动连接你的设备，无需安装官方 Tailscale。';
+      p.textContent = state.vpnError || state.syncError || '请允许系统建立 VPN 连接。已授权时系统会直接连接。';
       btn.className = 'btn btn-primary btn-sm';
-      btn.textContent = state.vpnBusy ? '接入中...' : '授权并接入网络';
+      btn.textContent = state.vpnBusy ? '接入中...' : (state.resumeVpn ? '恢复 VPN 连接' : '授权并接入网络');
       btn.disabled = Boolean(state.vpnBusy);
-      btn.addEventListener('click', () => autoEnrollAndroid());
+      btn.addEventListener('click', () => state.resumeVpn ? $('btn-vpn-toggle').click() : autoEnrollAndroid());
+    } else if (state.syncError) {
+      h.textContent = '设备同步失败';
+      p.textContent = state.syncError;
+      btn.textContent = '重新检测';
+      btn.addEventListener('click', () => refresh(true));
+    } else if (platform === 'ios') {
+      h.textContent = '检查 Tailscale 连接';
+      p.textContent = '在官方 Tailscale 中连接同一网络，首次连接时允许添加 VPN 配置。返回后会重新检测。';
+      btn.textContent = '打开 Tailscale';
+      btn.addEventListener('click', () => $('btn-open-tailscale').click());
     } else {
       h.textContent = '暂时没有可连接的电脑';
       p.textContent = '在另一台电脑登录同一账号，开启「允许远程控制本机」。';
@@ -757,26 +773,42 @@ async function autoEnrollAndroid() {
   if (state.vpnBusy || enrollBtn?.disabled) return;
   const epoch = state.contextEpoch;
   state.vpnBusy = true;
+  state.vpnError = '';
+  $('status-text').textContent = '正在接入';
+  $('status-dot').className = 'status-dot dot-yellow';
   if (enrollBtn) enrollBtn.disabled = true;
   renderDevices();
   try {
+    if (typeof window.SyRemoteAndroid.prepareVpnWithOp === 'function') {
+      try { localStorage.setItem(VPN_OFFERED_KEY, '1'); } catch { /* storage disabled */ }
+      await callAndroidAsync('prepareVpnWithOp');
+      if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
+    }
     const res = await callSyRemoteAPI('POST', '/devices/enroll');
     // G02: Discard stale enroll credentials if user logged out or switched context.
     if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
     if (!res || !res.loginServer || !res.authKey) {
       throw new Error('服务器未返回有效的入网凭据');
     }
-    showToast('正在接入网络，请允许系统 VPN 授权');
+    showToast('正在启动本机 VPN…');
     await callAndroidAsync('enrollWithOp', res.loginServer, res.authKey, '');
     if (epoch === state.contextEpoch && state.account.loggedIn) {
       await refresh(true);
+      if (epoch === state.contextEpoch && !state.vpnRunning) setTimeout(() => {
+        if (epoch === state.contextEpoch) refresh(false);
+      }, 1800);
     }
   } catch (err) {
     if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
-    showToast(`接入失败: ${err.message || err}`);
+    state.vpnError = err.message || '接入失败，请重试';
+    $('status-text').textContent = '未接入';
+    $('status-dot').className = 'status-dot dot-red';
+    showToast(`接入失败: ${state.vpnError}`);
   } finally {
     state.vpnBusy = false;
     if (enrollBtn) enrollBtn.disabled = false;
+    $('btn-vpn-toggle').disabled = false;
+    $('btn-vpn-toggle').textContent = state.vpnRunning ? '断开连接' : '连接网络';
     if (epoch === state.contextEpoch) renderDevices();
   }
 }
@@ -866,7 +898,22 @@ async function refreshAndroid(epoch = state.contextEpoch) {
   if (epoch !== state.contextEpoch) return;
   state.config = res.config || {};
   state.quota = res.quota || null;
-  state.vpnRunning = Boolean(res.ok);
+  state.vpnRunning = Boolean(res.ok && res.vpnActive);
+  state.resumeVpn = Boolean(res.ok && !res.vpnActive);
+  const backend = res.status?.backendState;
+  if (state.account.loggedIn && !state.vpnBusy && !res.vpnActive && !res.error &&
+      ['NoState', 'NeedsLogin'].includes(backend) && !res.status?.selfNode?.id &&
+      typeof window.SyRemoteAndroid.prepareVpnWithOp === 'function') {
+    let offered = true;
+    try { offered = Boolean(localStorage.getItem(VPN_OFFERED_KEY)); } catch { /* manual enrollment remains available */ }
+    if (!offered) {
+      state.devices = [];
+      void autoEnrollAndroid();
+      return;
+    }
+  }
+  if (state.vpnRunning) state.vpnError = '';
+  state.syncError = res.error ? '本机网络服务尚未就绪，请重新接入。' : '';
 
   if (state.quota) {
     const used = formatBytes(state.quota.relayBytesUsed);
@@ -899,7 +946,7 @@ async function refreshAndroid(epoch = state.contextEpoch) {
   $('status-text').textContent = state.vpnRunning ? '网络已连接' : '未连接';
   $('me-conn-summary').textContent = state.vpnRunning ? '已连接' : '未连接';
 
-  state.devices = Array.isArray(res.devices) ? res.devices : [];
+  state.devices = state.vpnRunning && Array.isArray(res.devices) ? res.devices : [];
   renderDevices();
 
   // G06: Also sync account device directory on Android so owned device actions work.
@@ -934,6 +981,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
   const saved = loadSavedHosts();
   const hsCfg = loadHsSyncConfig();
   let synced = [];
+  let syncError = '';
 
   if (state.account.loggedIn) {
     try {
@@ -959,6 +1007,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
       }
     } catch (err) {
       if (epoch !== state.contextEpoch) return;
+      syncError = '无法获取账号设备，请检查网络和登录状态。';
       console.warn('account /devices sync failed:', err);
     }
   } else if (platform === 'ios' && !state.loggedOutThisSession && hsCfg.enabled !== false && hsCfg.serverUrl && hsCfg.apiKey) {
@@ -1014,6 +1063,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
   }));
 
   if (epoch !== state.contextEpoch) return;
+  state.syncError = syncError;
   state.devices = probed;
   const count = probed.filter(isDeviceControllable).length;
   $('status-dot').className = `status-dot ${count > 0 ? 'dot-green' : 'dot-yellow'}`;
@@ -1023,6 +1073,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
 }
 
 async function refresh(manual = false) {
+  if (state.account.loggedIn && state.account.mustChangePassword) return;
   const epoch = state.contextEpoch;
   if (state.refreshing && state.activeRefreshEpoch === epoch) return;
   state.refreshing = true;
@@ -1036,7 +1087,17 @@ async function refresh(manual = false) {
     if (epoch !== state.contextEpoch) return;
     console.error('refresh error:', err);
     $('status-dot').className = 'status-dot dot-red';
-    $('status-text').textContent = '异常';
+    state.syncError = '无法读取本机网络状态，请检查网络服务后重试。';
+    state.devices = [];
+    if (platform === 'android') {
+      state.vpnRunning = false;
+      state.selfNode = null;
+      $('btn-vpn-toggle').disabled = state.vpnBusy;
+      $('btn-vpn-toggle').textContent = '连接网络';
+    }
+    $('status-text').textContent = '网络检测失败';
+    $('me-conn-summary').textContent = '网络检测失败';
+    renderDevices();
   } finally {
     if (state.activeRefreshEpoch === epoch) {
       state.refreshing = false;
@@ -1155,7 +1216,7 @@ function renderAssistTab() {
       endBtn.addEventListener('click', async () => {
         try {
           await callSyRemoteAPI('DELETE', `/assist/grants/${g.id}`);
-          showToast('已结束协助授权');
+          showToast('授权已撤销，尚未确认画面断开');
           await loadAssistGrants();
           await refresh(true);
         } catch (err) {
@@ -1205,7 +1266,7 @@ function renderAssistTab() {
 }
 
 async function loadAssistGrants() {
-  if (!state.account.loggedIn) return;
+  if (!state.account.loggedIn || state.account.mustChangePassword) return;
   const epoch = state.contextEpoch;
   try {
     const data = await callSyRemoteAPI('GET', '/assist/grants');
@@ -1243,6 +1304,7 @@ function setupUIForPlatform() {
   } else if (platform === 'ios') {
     $('about-mode').textContent = 'iOS（配合官方 Tailscale）';
     $('ios-conn-card').hidden = false;
+    $('ios-network-actions').hidden = false;
     $('ios-sync-panel').hidden = false;
     $('btn-quick-add-host').hidden = false;
   } else {
@@ -1320,7 +1382,8 @@ function setupEvents() {
         showToast('已发起连接');
       }
     } catch (err) {
-      showToast(`操作失败: ${err}`);
+      state.vpnError = err.message || 'VPN 连接失败';
+      showToast(`操作失败: ${state.vpnError}`);
     } finally {
       setTimeout(() => {
         state.vpnBusy = false;
@@ -1345,6 +1408,10 @@ function setupEvents() {
     setTimeout(() => refresh(true), 800);
   });
 
+  $('ios-connect').addEventListener('click', () => $('btn-open-tailscale').click());
+  $('ios-settings').addEventListener('click', () => {
+    if (platform === 'ios') callIOS('openSettings').catch(() => showToast('请在系统设置中打开 SyRemote 的本地网络权限'));
+  });
   $('btn-open-tailscale').addEventListener('click', () => {
     if (platform === 'ios') {
       nativeBridge.openTailscaleApp().catch((err) => showToast(`打开 Tailscale 失败: ${err.message || err}`));
@@ -1525,10 +1592,7 @@ function setupEvents() {
         submitBtn.disabled = false;
       }
     });
-    $('mobile-force-password-logout').addEventListener('click', () => {
-      mobileForcePwdDlg.close();
-      $('btn-mobile-account-logout')?.click();
-    });
+    $('mobile-force-password-logout').addEventListener('click', logoutAccount);
   }
 
   $('btn-mobile-account-enroll').addEventListener('click', async () => {
@@ -1538,9 +1602,14 @@ function setupEvents() {
     }
     refresh(true);
   });
-  $('btn-mobile-account-logout').addEventListener('click', async () => {
+  async function logoutAccount() {
+    if ($('mobile-force-password-submit').disabled) return;
     const ok = await confirmAction('退出账号？', '退出后将清除本机账号登录状态。', '退出账号', '取消', true);
-    if (!ok) return;
+    if (!ok || $('mobile-force-password-submit').disabled) return;
+    if (mobileForcePwdDlg?.open) mobileForcePwdDlg.close();
+    for (const id of ['mobile-force-current-password','mobile-force-new-password','mobile-force-confirm-password']) {
+      $(id).value = '';
+    }
     bumpContextEpoch();
     if (platform === 'android' && window.SyRemoteAndroid && typeof window.SyRemoteAndroid.cancelPendingEnroll === 'function') {
       try { window.SyRemoteAndroid.cancelPendingEnroll(); } catch { /* ignore */ }
@@ -1561,7 +1630,8 @@ function setupEvents() {
     showMeSub(null);
     refresh(true);
     showToast('已退出账号');
-  });
+  }
+  $('btn-mobile-account-logout').addEventListener('click', logoutAccount);
 
   // Assist Controls
   const pidInput = $('mobile-assist-partner-id');
@@ -1755,6 +1825,10 @@ function init() {
   setupUIForPlatform();
   setupEvents();
   renderAccountCard();
+  if (state.account.loggedIn && state.account.mustChangePassword) {
+    openMobileForcePasswordDialog();
+    return;
+  }
   refresh(true);
 }
 

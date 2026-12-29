@@ -26,6 +26,8 @@
 	<array>
 		<string>tailscale</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>检测并连接你添加的局域网电脑，用于远程桌面。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

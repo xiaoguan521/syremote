@@ -1,6 +1,22 @@
 # 回归验证结果
 
-更新时间：2026-12-29（`GEMINI_REVIEW_4.md` 第四轮复审修复后）
+## 2026-12-29 · SyRemote v0.4.5
+
+| 范围 | 已完成的本地检查 |
+| --- | --- |
+| SyRemote | `npm run check`，60 项前端测试、34 项 Rust 测试及严格 Clippy |
+| Android | Go 真后端空配置冷启动、重复初始化、状态查询、重连测试，`go test -race` 和 `go vet`。关闭 CGO 交叉编译 Android arm、arm64。使用当前 gobind 接口在隔离工程中编译 Kotlin 和 Java |
+| macOS | AppleScript 编译、plist 转换和路径引号测试。模拟 launchctl 和 CLI，覆盖成功、启动失败、套接字失败、用户授权失败 |
+| iOS | iOS 16 目标 Swift 类型检查、Info.plist 校验和前端桥接测试 |
+| Headscale | 全仓 golangci-lint 零问题，账号、发码和额度竞态测试，协助策略测试，隔离 PostgreSQL 迁移与备份恢复检查 |
+
+### 真机验收步骤
+
+1. Android 清空测试账号的入网状态后登录，首次授权时选择拒绝，确认不会循环弹窗。点击「授权并接入网络」后允许连接，拒绝通知仍应能连接。撤销 VPN 后检查状态，再接入相同网络。
+2. macOS 在应用程序目录启动，先取消管理员弹窗再重试。确认 `launchctl print system/com.xiaoguan521.syremote.tailscaled` 显示运行，设备页恢复。若失败，核对界面提示和 `/var/log/syremote-tailscaled.log`。开启本机访问后分别测试屏幕录制与辅助功能。
+3. iOS 在设备页打开官方 Tailscale，连接同一网络并完成系统授权，切回后确认自动检测。连接局域网主机时测试本地网络拒绝、设置恢复和重连。
+
+本地未生成完整 Android AAR 或签名安装包，未执行真实提权、系统授权、VPN 接管或跨设备媒体测试。以下为历史记录。
 
 ## 本地自动化验证结果
 

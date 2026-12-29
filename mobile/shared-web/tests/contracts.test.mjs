@@ -936,3 +936,82 @@ test('E06: Android enrollment stays busy until the matching native reply', async
   await flush();
   assert.equal(button.disabled, false);
 });
+
+test('Forced change: restart restores pending change and cancel keeps the dialog open', async () => {
+  const h = createHarness({
+    platform:'ios',
+    initialStorage:{'syremote-mobile-account-v1':JSON.stringify({
+      loggedIn:true,serverUrl:'https://ctrl.example.test',token:'mock',username:'alice',mustChangePassword:true,
+    })},
+  });
+  await flush();
+  const dialog = h.getEl('mobile-force-password-dialog');
+  assert.equal(dialog.open,true);
+  h.eval('confirmAction=async()=>false');
+  h.getEl('mobile-force-password-logout').click();
+  await flush();
+  assert.equal(dialog.open,true);
+  h.eval('confirmAction=async()=>true');
+  h.getEl('mobile-force-password-logout').click();
+  await flush();
+  assert.equal(dialog.open,false);
+  assert.equal(h.eval('state.account.loggedIn'),false);
+});
+
+test('Android cold start asks for consent before enrollment, denial waits for manual retry', async () => {
+  let h, consent;
+  const calls = [];
+  const bridge = {
+    getDevicesJSON: () => JSON.stringify({ok:false, vpnActive:false, status:{backendState:'NeedsLogin'}}),
+    prepareVpnWithOp(id) { consent = id; calls.push('prepare'); },
+    accountApiAsync(id, method, server, path) {
+      calls.push(path);
+      queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {ok:true, data:
+        path === '/devices/enroll' ? {loginServer:server,authKey:'test'} : {devices:[]}}));
+    },
+    enrollWithOp(id) {
+      calls.push('start');
+      queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, true));
+    },
+  };
+  h = createHarness({platform:'android',androidBridge:bridge,initialStorage:{
+    'syremote-mobile-account-v1':JSON.stringify({serverUrl:'https://ctrl.example.test',token:'mock'}),
+  }});
+  await flush();
+  assert.deepEqual(calls, ['prepare']);
+  h.window.__syremoteNativeResolve(consent, false, 'VPN 授权未完成');
+  await flush();
+  await h.eval('refresh(true)');
+  assert.equal(calls.filter(c => c === 'prepare').length, 1);
+  assert.ok(!calls.includes('/devices/enroll'));
+  const empty = h.getEl('devices-container').children[0];
+  assert.match(empty.children[1].textContent, /VPN 授权未完成/);
+  empty.children[2].click();
+  await flush();
+  h.window.__syremoteNativeResolve(consent, true, true);
+  await flush();
+  assert.deepEqual(calls.slice(2,5), ['prepare','/devices/enroll','start']);
+  assert.equal(h.getEl('btn-vpn-toggle').disabled, false);
+});
+
+test('Android Running without a VPN interface cannot display connected peers', async () => {
+  const h = createHarness({platform:'android',androidBridge:{
+    getDevicesJSON: () => JSON.stringify({ok:true,vpnActive:false,devices:[{id:'stale'}]}),
+  }});
+  await flush();
+  assert.equal(h.eval('state.vpnRunning'), false);
+  assert.equal(h.eval('state.devices.length'), 0);
+  assert.equal(h.eval('state.resumeVpn'), true);
+});
+
+test('iOS exposes the external VPN and app settings from Devices', async () => {
+  const actions = [];
+  const h = createHarness({platform:'ios',iosHandler:({id,action}) => {
+    actions.push(action);
+    queueMicrotask(() => h.window.__syremoteNativeResolve(id,true,{}));
+  }});
+  h.getEl('ios-connect').click();
+  h.getEl('ios-settings').click();
+  await flush();
+  assert.deepEqual(actions, ['openTailscaleApp','openSettings']);
+});

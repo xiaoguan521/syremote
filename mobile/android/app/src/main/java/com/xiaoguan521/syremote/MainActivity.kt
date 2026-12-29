@@ -28,14 +28,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
-    private class VpnRequest(val id: String, val enroll: Boolean, val run: () -> Unit)
+    private class VpnRequest(val id: String, val enroll: Boolean, val consentOnly: Boolean, val run: () -> Unit)
     @Volatile private var activeVpn: VpnRequest? = null
     // Keep the launcher reserved even if its request was cancelled. Its late
     // result must never be delivered to a new request.
     private var awaitingPermission = false
     private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val initialProfile = java.util.concurrent.CountDownLatch(1)
     private val pollExecutor = Executors.newSingleThreadExecutor()
     private val apiExecutor = Executors.newCachedThreadPool()
+
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private fun offerNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || isFinishing || isDestroyed) return
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            prefs.getBoolean("notificationOffered", false)) return
+        runCatching {
+            notifications.launch(permission)
+            prefs.edit().putBoolean("notificationOffered", true).apply()
+        }.onFailure { Log.w(TAG, "Unable to request notification permission", it) }
+    }
 
     private val vpnConsentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -44,7 +59,7 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == Activity.RESULT_OK) {
                 startAuthorized(request)
             } else {
-                finishVpn(request, "未获得 VPN 权限")
+                finishVpn(request, "VPN 授权未完成，请重试并允许连接，或检查系统中是否有其他始终开启的 VPN")
             }
         }
 
@@ -75,10 +90,33 @@ class MainActivity : AppCompatActivity() {
                 Syremotets.init(dataDir, host, SyRemoteVpnService.activeInstance)
             } catch (e: Exception) {
                 Log.e(TAG, "Early Go init error", e)
+            } finally {
+                initialProfile.countDown()
             }
         }
 
         webView.loadUrl("file:///android_asset/www/index.html")
+    }
+
+    private val refreshNetwork: () -> Unit = {
+        runOnUiThread {
+            if (!isDestroyed && ::webView.isInitialized) {
+                webView.evaluateJavascript("window.__syremoteRefresh?.()", null)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SyRemoteVpnService.statusListener = refreshNetwork
+        refreshNetwork()
+    }
+
+    override fun onPause() {
+        if (SyRemoteVpnService.statusListener === refreshNetwork) {
+            SyRemoteVpnService.statusListener = null
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -89,13 +127,13 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun requestVpn(id: String, enroll: Boolean, work: () -> Unit) = runOnUiThread {
+    private fun requestVpn(id: String, enroll: Boolean, consentOnly: Boolean = false, work: () -> Unit) = runOnUiThread {
         if (isDestroyed) return@runOnUiThread
         if (awaitingPermission || activeVpn != null) {
             resolveJsPromise(id, false, "请先完成当前 VPN 操作")
             return@runOnUiThread
         }
-        val request = VpnRequest(id, enroll, work)
+        val request = VpnRequest(id, enroll, consentOnly, work)
         activeVpn = request
         try {
             val intent = VpnService.prepare(this)
@@ -119,17 +157,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun startAuthorized(request: VpnRequest) {
         if (activeVpn !== request || isDestroyed) return
+        if (request.consentOnly) {
+            finishVpn(request)
+            return
+        }
         try {
             startVpnService()
             bgExecutor.execute {
                 try {
                     if (activeVpn !== request) return@execute
-                    check(SyRemoteVpnService.awaitEngineBound(5000L))
+                    if (!SyRemoteVpnService.awaitEngineBound(15000L)) {
+                        finishVpn(request, "VPN 服务初始化失败或超时，请重新接入")
+                        return@execute
+                    }
                     if (activeVpn !== request) return@execute
                     request.run()
                     if (activeVpn !== request) return@execute
                     Syremotets.notifyVPNGranted()
-                    finishVpn(request)
+                    runOnUiThread {
+                        if (activeVpn === request) {
+                            finishVpn(request)
+                            offerNotifications()
+                        }
+                    }
                 } catch (e: Exception) {
                     finishVpn(request, if (request.enroll) "接入网络失败" else "连接失败")
                 }
@@ -148,9 +198,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveJsPromise(requestId: String, ok: Boolean, rawJsonOrError: String) {
-        val safeId = requestId.replace("'", "")
+        val safeId = JSONObject.quote(requestId)
         val payloadLiteral = if (ok) rawJsonOrError else JSONObject.quote(rawJsonOrError)
-        val js = "window.__syremoteNativeResolve && window.__syremoteNativeResolve('$safeId', $ok, $payloadLiteral);"
+        val js = "window.__syremoteNativeResolve && window.__syremoteNativeResolve($safeId, $ok, $payloadLiteral);"
         runOnUiThread {
             if (!isDestroyed) {
                 webView.evaluateJavascript(js, null)
@@ -164,6 +214,7 @@ class MainActivity : AppCompatActivity() {
             pollExecutor.execute {
                 try {
                     Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
+                    initialProfile.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     val json = Syremotets.getDevicesJSON()
                     resolveJsPromise(requestId, true, json)
                 } catch (e: Exception) {
@@ -235,6 +286,12 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun cancelVpnOp(id: String) = runOnUiThread {
             activeVpn?.takeIf { it.id == id }?.let { finishVpn(it, "操作已取消") }
+        }
+
+        @JavascriptInterface
+        fun prepareVpnWithOp(id: String) {
+            // Consent before obtaining a short-lived enrollment key. Recheck on use.
+            requestVpn(id, true, consentOnly = true) {}
         }
 
         @JavascriptInterface

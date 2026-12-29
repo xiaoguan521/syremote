@@ -25,6 +25,8 @@ type VPNRouteConfig struct {
 type vpnFacade struct {
 	onApply func(cfg VPNRouteConfig) error
 
+	applyMu    sync.Mutex
+	suspended  bool
 	mu         sync.Mutex
 	rcfg       *router.Config
 	dcfg       *dns.OSConfig
@@ -80,10 +82,10 @@ func (v *vpnFacade) GetBaseConfig() (dns.OSConfig, error) {
 }
 
 func (v *vpnFacade) Close() error {
+	v.suspend()
 	v.mu.Lock()
 	v.rcfg = nil
 	v.dcfg = nil
-	v.lastJSON = ""
 	v.mu.Unlock()
 	return nil
 }
@@ -122,7 +124,32 @@ func (v *vpnFacade) buildConfigLocked() (VPNRouteConfig, bool) {
 	return out, true
 }
 
+// A profile can be loaded before Android grants VPN consent. Never reuse
+// the previous interface's route cache after a revoke or disconnect.
+func (v *vpnFacade) suspend() {
+	v.applyMu.Lock()
+	defer v.applyMu.Unlock()
+	v.suspended = true
+	v.lastJSON = ""
+}
+
+func (v *vpnFacade) resume() error {
+	v.applyMu.Lock()
+	defer v.applyMu.Unlock()
+	v.suspended = false
+	return v.applyCurrent()
+}
+
 func (v *vpnFacade) ReconfigureVPN() error {
+	v.applyMu.Lock()
+	defer v.applyMu.Unlock()
+	return v.applyCurrent()
+}
+
+func (v *vpnFacade) applyCurrent() error {
+	if v.suspended {
+		return nil
+	}
 	v.mu.Lock()
 	cfg, ok := v.buildConfigLocked()
 	if !ok {
@@ -135,12 +162,14 @@ func (v *vpnFacade) ReconfigureVPN() error {
 		v.mu.Unlock()
 		return nil
 	}
-	v.lastJSON = serialized
 	apply := v.onApply
 	v.mu.Unlock()
 
 	if apply != nil {
-		return apply(cfg)
+		if err := apply(cfg); err != nil {
+			return err
+		}
+		v.lastJSON = serialized
 	}
 	return nil
 }

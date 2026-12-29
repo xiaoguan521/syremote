@@ -58,6 +58,7 @@ pub(crate) struct AppState {
     host_change: tokio::sync::Mutex<()>,
     quota: Mutex<RelayQuotaTracker>,
     host: Mutex<HostManager>,
+    service_start: tokio::sync::Mutex<()>,
     daemon_child: Mutex<Option<Child>>,
     job_object: Option<WindowsJobObject>,
     last_daemon_hint: Mutex<String>,
@@ -207,6 +208,10 @@ impl AppState {
     /// to avoid spawning a subprocess on every poll, falling back to the CLI on error.
     async fn fetch_status_raw(&self, timeout: Duration) -> Result<String, String> {
         let sock = self.paths.socket_path();
+        #[cfg(target_os = "macos")]
+        if !mac_socket_ready(&sock) {
+            return Err("本机网络服务尚未完成授权".into());
+        }
         if let Ok(raw) = localapi::fetch_status_json(&sock, timeout).await {
             return Ok(raw);
         }
@@ -240,6 +245,10 @@ impl AppState {
             return "RUNNING".to_string();
         }
         let sock = self.paths.socket_path();
+        #[cfg(target_os = "macos")]
+        if !mac_socket_ready(&sock) {
+            return "STOPPED".to_string();
+        }
         if localapi::fetch_status_json(&sock, Duration::from_secs(1))
             .await
             .is_ok()
@@ -301,115 +310,93 @@ impl AppState {
 
     #[cfg(target_os = "macos")]
     async fn start_daemon_macos(&self) -> ServiceStartResult {
-        if self
-            .run_cli(
-                vec!["status".into(), "--json".into()],
-                Duration::from_secs(2),
-            )
-            .await
-            .is_ok()
-        {
-            *self.last_daemon_hint.lock().unwrap() = String::new();
-            return ServiceStartResult {
-                success: true,
-                status: "RUNNING".into(),
-                mode: "macos-daemon".into(),
-                reason: String::new(),
-                hint: String::new(),
-                log_tail: String::new(),
-            };
-        }
-
-        let _ = fs::create_dir_all(&self.paths.state_dir);
-        if let Some(parent) = self.paths.log_file.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-
-        let state_file = self.paths.state_dir.join("tailscaled.state");
-        let sock = self.paths.socket_path();
-        let user = std::env::var("USER").unwrap_or_default();
-
-        let tailscaled_q = shell_quote(&self.paths.tailscaled.to_string_lossy());
-        let cli_q = shell_quote(&self.paths.tailscale_cli.to_string_lossy());
-        let state_q = shell_quote(&state_file.to_string_lossy());
-        let state_dir_q = shell_quote(&self.paths.state_dir.to_string_lossy());
-        let sock_q = shell_quote(&sock);
-        let log_q = shell_quote(&self.paths.log_file.to_string_lossy());
-        let pid_q = shell_quote(crate::core::service::MACOS_PID_PATH);
-
-        let operator_cmd = if !user.trim().is_empty() {
-            format!(
-                "{cli_q} --socket={sock_q} set --operator={} >/dev/null 2>&1 || true; ",
-                shell_quote(user.trim())
-            )
-        } else {
-            String::new()
-        };
-
-        let sh_cmd = format!(
-            "rm -f {sock_q}; \
-             nohup {tailscaled_q} --state={state_q} --statedir={state_dir_q} --socket={sock_q} --tun=utun --no-logs-no-support >> {log_q} 2>&1 </dev/null & \
-             echo $! > {pid_q}; \
-             for i in $(seq 1 30); do [ -S {sock_q} ] && break; sleep 0.2; done; \
-             chmod 666 {sock_q} 2>/dev/null || true; \
-             {operator_cmd}true"
-        );
-        let escaped_for_as = sh_cmd.replace('\\', "\\\\").replace('"', "\\\"");
-        let osa_script = format!("do shell script \"{escaped_for_as}\" with administrator privileges");
-
-        let osa = tokio::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &osa_script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await;
-
-        if !matches!(osa, Ok(ref out) if out.status.success()) {
-            let hint = "macOS 创建 utun 虚拟网卡需要管理员授权，请点击「启动网络服务」并在系统弹窗中输入密码授权".to_string();
+        use std::os::unix::fs::PermissionsExt;
+        let fail = |reason: &str, message: &str| {
+            let hint = message.to_owned();
             *self.last_daemon_hint.lock().unwrap() = hint.clone();
-            return ServiceStartResult {
+            ServiceStartResult {
                 success: false,
                 status: "STOPPED".into(),
                 mode: "macos-daemon".into(),
-                reason: "authorization-cancelled".into(),
+                reason: reason.into(),
                 hint,
                 log_tail: self.log_tail(20),
-            };
-        }
-
-        for _ in 0..20 {
-            if self
-                .run_cli(
-                    vec!["status".into(), "--json".into()],
-                    Duration::from_secs(3),
-                )
-                .await
-                .is_ok()
-            {
-                *self.last_daemon_hint.lock().unwrap() = String::new();
-                return ServiceStartResult {
-                    success: true,
-                    status: "RUNNING".into(),
-                    mode: "macos-daemon".into(),
-                    reason: String::new(),
-                    hint: String::new(),
-                    log_tail: String::new(),
-                };
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        for bin in [&self.paths.tailscaled, &self.paths.tailscale_cli] {
+            if !fs::metadata(bin).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                return fail(
+                    "invalid-bundle",
+                    "内置网络组件缺失或不可执行，请重新安装完整的 macOS 应用。",
+                );
+            }
         }
-
-        let hint = "内置 tailscaled 启动超时，请查看日志 tailscaled.log".to_string();
-        *self.last_daemon_hint.lock().unwrap() = hint.clone();
-        ServiceStartResult {
-            success: false,
-            status: "STOPPED".into(),
-            mode: "macos-daemon".into(),
-            reason: "daemon-did-not-start".into(),
-            hint,
-            log_tail: self.log_tail(20),
+        if fs::create_dir_all(&self.paths.state_dir).is_err() {
+            return fail(
+                "state-directory",
+                "无法创建本机网络数据目录，请检查磁盘空间和目录权限。",
+            );
         }
+        let Ok(user) = tokio::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .await
+        else {
+            return fail("operator", "无法确定当前 macOS 用户。");
+        };
+        let user_name = String::from_utf8_lossy(&user.stdout);
+        let user_name = user_name.trim();
+        if !user.status.success() || user_name.is_empty() {
+            return fail("operator", "无法确定当前 macOS 用户。");
+        }
+        let script = mac_daemon_script(&self.paths, user_name);
+        // Pass the shell program as data, including paths with spaces and quotes.
+        let result = tokio::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "do shell script (item 1 of argv) with administrator privileges",
+                "-e",
+                "end run",
+                &script,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .await;
+        let Ok(out) = result else {
+            return fail(
+                "authorization-unavailable",
+                "无法打开 macOS 管理员授权窗口。",
+            );
+        };
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let (reason, message) = mac_start_failure(&err);
+            return fail(reason, message);
+        }
+        let socket = self.paths.socket_path();
+        for _ in 0..12 {
+            if let Ok(raw) = localapi::fetch_status_json(&socket, Duration::from_secs(1)).await {
+                if parse_status(&raw).is_ok() {
+                    self.last_daemon_hint.lock().unwrap().clear();
+                    return ServiceStartResult {
+                        success: true,
+                        status: "RUNNING".into(),
+                        mode: "macos-daemon".into(),
+                        reason: String::new(),
+                        hint: String::new(),
+                        log_tail: String::new(),
+                    };
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        fail(
+            "localapi-timeout",
+            "内置网络服务已启动，但本机状态接口未响应。请检查 /var/log/syremote-tailscaled.log。",
+        )
     }
 
     async fn start_daemon_directly(&self) -> ServiceStartResult {
@@ -623,6 +610,7 @@ impl AppState {
     }
 
     async fn start_service(&self) -> ServiceStartResult {
+        let _start = self.service_start.lock().await;
         let svc_status = self.get_service_status().await;
         if svc_status == "RUNNING" || svc_status == "START_PENDING" {
             *self.last_daemon_hint.lock().unwrap() = String::new();
@@ -1800,6 +1788,14 @@ async fn account_auto_enroll(
 ) -> Result<StatusResponse, String> {
     let _auth_change = state.auth_change.lock().await;
     let sess = state.require_session()?;
+    #[cfg(target_os = "macos")]
+    {
+        // Never spend a short-lived enrollment key while waiting for admin consent.
+        let service = state.start_service().await;
+        if !service.success {
+            return Err(service.hint);
+        }
+    }
     let ek = account::request_enroll_key(&state.http_client, &sess).await?;
     state
         .enroll_internal(
@@ -2195,7 +2191,9 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
             };
             let expired = state_boot.quota.lock().unwrap().snapshot().expired;
 
-            if state_boot.paths.has_existing_state(&login_server) {
+            if state_boot.paths.has_existing_state(&login_server)
+                || (cfg!(target_os = "macos") && state_boot.require_session().is_ok() && !expired)
+            {
                 let res = state_boot.start_service().await;
                 if res.success && host_enabled && !expired {
                     let _ = state_boot.start_host_attached();
@@ -2371,6 +2369,7 @@ pub fn run() {
                 host_change: tokio::sync::Mutex::new(()),
                 quota: Mutex::new(quota),
                 host: Mutex::new(host),
+                service_start: tokio::sync::Mutex::new(()),
                 daemon_child: Mutex::new(None),
                 job_object: WindowsJobObject::new(),
                 last_daemon_hint: Mutex::new(String::new()),
@@ -2415,6 +2414,7 @@ pub fn run() {
             toggle_host,
             open_device,
             start_service,
+            open_mac_privacy,
             parse_enroll,
             check_for_updates,
             install_update,
@@ -2447,6 +2447,110 @@ pub fn run() {
             ),
         );
     }
+}
+
+// tailscaled exposes its socket before the privileged setup finishes.
+// Only consume it after the operator has been set and access restricted.
+#[cfg(target_os = "macos")]
+fn mac_socket_ready(path: &str) -> bool {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_type().is_socket() && m.permissions().mode() & 0o777 == 0o600)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_daemon_script(paths: &AppPaths, user: &str) -> String {
+    // A one-shot launchd job survives osascript exiting. No installation at
+    // boot or automatic restarts. Only replace a job that has already exited.
+    let job = serde_json::json!({
+        "Label": "com.xiaoguan521.syremote.tailscaled",
+        "ProgramArguments": std::iter::once(paths.tailscaled.to_string_lossy().into_owned())
+            .chain(paths.tailscaled_args()).collect::<Vec<_>>(),
+        "RunAtLoad": true,
+        "StandardErrorPath": paths.log_file,
+        "StandardOutPath": paths.log_file,
+    });
+    let body = include_str!("core/start_macos.sh");
+    format!(
+        "job={}\ncli={}\nsock={}\noperator={}\n{body}",
+        shell_quote(&job.to_string()),
+        shell_quote(&paths.tailscale_cli.to_string_lossy()),
+        shell_quote(&paths.socket_path()),
+        shell_quote(user)
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_start_failure(err: &str) -> (&'static str, &'static str) {
+    if err.contains("(-128)") {
+        (
+            "authorization-cancelled",
+            "管理员授权已取消。点击「重试启动」并允许创建 VPN 虚拟网卡。",
+        )
+    } else if err.contains("SY_OPERATOR") {
+        (
+            "operator",
+            "网络服务已启动，但未能授权当前用户管理网络，请重试启动。",
+        )
+    } else if err.contains("SY_SOCKET") {
+        (
+            "socket",
+            "内置网络服务未能建立通信，请检查 /var/log/syremote-tailscaled.log。",
+        )
+    } else if err.contains("SY_LAUNCH") {
+        (
+            "launchd",
+            "macOS 未能加载内置网络服务，请从「应用程序」目录运行完整安装包。",
+        )
+    } else {
+        (
+            "authorization-failed",
+            "macOS 授权或启动失败，请检查管理员权限后重试。",
+        )
+    }
+}
+
+#[tauri::command]
+fn open_mac_privacy(state: State<'_, Arc<AppState>>, kind: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if kind == "host" {
+        let bundle = state
+            .paths
+            .host_exe
+            .ancestors()
+            .nth(3)
+            .filter(|path| path.file_name().is_some_and(|n| n == "TailRemote.app"))
+            .ok_or("找不到内置 TailRemote 应用")?;
+        if !state.config.lock().unwrap().host_enabled || !state.host.lock().unwrap().is_running() {
+            return Err("请先启动本机访问".into());
+        }
+        return std::process::Command::new("/usr/bin/open")
+            .arg(bundle)
+            .status()
+            .ok()
+            .filter(|s| s.success())
+            .map(|_| ())
+            .ok_or_else(|| "无法打开 TailRemote 权限窗口".to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = state;
+    let pane = match kind.as_str() {
+        "screen" => "Privacy_ScreenCapture",
+        "control" => "Privacy_Accessibility",
+        _ => return Err("未知权限".into()),
+    };
+    if !cfg!(target_os = "macos") {
+        return Err("仅支持 macOS".into());
+    }
+    std::process::Command::new("/usr/bin/open")
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{pane}"
+        ))
+        .status()
+        .ok()
+        .filter(|s| s.success())
+        .map(|_| ())
+        .ok_or_else(|| "请手动打开系统设置中的隐私与安全性".to_string())
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -2484,9 +2588,56 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_launch_job_preserves_paths_and_has_no_persistent_restart() {
+        let paths = super::AppPaths::from_roots(
+            false,
+            None,
+            "/Applications/O'Neil Test.app/Contents/Resources/vendor".into(),
+            "/Users/test/Library/Application Support/SyRemote".into(),
+        );
+        let script = super::mac_daemon_script(&paths, "test");
+        let (vars, _) = script.split_once("set -eu").unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(r#"{vars}printf '%s' "$job" | /usr/bin/plutil -convert json -o - -"#),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let job: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            job["ProgramArguments"][0],
+            paths.tailscaled.to_str().unwrap()
+        );
+        assert_eq!(job["ProgramArguments"][1], paths.tailscaled_args()[0]);
+        assert_eq!(job["RunAtLoad"], true);
+        assert!(job.get("KeepAlive").is_none());
+    }
+
+    #[test]
+    fn mac_start_failures_preserve_recovery_action() {
+        for (error, expected) in [
+            ("User canceled. (-128)", "authorization-cancelled"),
+            ("SY_OPERATOR", "operator"),
+            ("SY_SOCKET", "socket"),
+            ("SY_LAUNCH", "launchd"),
+        ] {
+            assert_eq!(super::mac_start_failure(error).0, expected);
+        }
+    }
+
+    #[test]
     fn shell_quote_handles_spaces_and_single_quotes() {
-        assert_eq!(shell_quote("/Applications/SyRemote.app"), "'/Applications/SyRemote.app'");
-        assert_eq!(shell_quote("/Users/o'neil/app dir"), "'/Users/o'\"'\"'neil/app dir'");
+        assert_eq!(
+            shell_quote("/Applications/SyRemote.app"),
+            "'/Applications/SyRemote.app'"
+        );
+        assert_eq!(
+            shell_quote("/Users/o'neil/app dir"),
+            "'/Users/o'\"'\"'neil/app dir'"
+        );
     }
 
     #[test]

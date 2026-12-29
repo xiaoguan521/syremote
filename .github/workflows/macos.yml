@@ -60,10 +60,29 @@ jobs:
           APP_SRC=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)
           test -n "$APP_SRC"
 
+          # Validate what the installed app will execute, including Tauri's _up_ layout.
+          TS_DIR="$APP_SRC/Contents/Resources/_up_/vendor/tailscale"
+          if [[ ! -d "$TS_DIR" ]]; then TS_DIR="$APP_SRC/Contents/Resources/vendor/tailscale"; fi
+          for bin in tailscaled tailscale; do
+            test -f "$TS_DIR/$bin"
+            chmod 755 "$TS_DIR/$bin"
+            codesign --force --sign - --timestamp=none "$TS_DIR/$bin"
+          done
+
           # Ad-hoc sign embedded binaries and outer bundle so Apple Silicon arm64
           # accepts the Mach-O signatures after removing quarantine xattr.
           codesign --force --deep --sign - --timestamp=none "$APP_SRC"
           codesign --verify --deep --strict --verbose=2 "$APP_SRC"
+
+          for bin in tailscaled tailscale; do
+            test -x "$TS_DIR/$bin"
+            lipo "$TS_DIR/$bin" -verify_arch arm64
+            codesign --verify --strict "$TS_DIR/$bin"
+          done
+          if [[ "$(uname -m)" == arm64 ]]; then
+            "$TS_DIR/tailscaled" --version
+            "$TS_DIR/tailscale" version
+          fi
 
           DMG_STAGE=$(mktemp -d)
           trap 'rm -rf "$DMG_STAGE"' EXIT

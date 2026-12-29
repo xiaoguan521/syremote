@@ -555,3 +555,52 @@ test('E04: cleanup failures do not restore an ended local session', async () => 
   assert.equal(h.eval('state.account.loggedIn'), false);
   assert.equal(h.eval('state.accountDevices.length'), 0);
 });
+
+test('Forced change: cancel keeps dialog open and confirm uses real logout command', async () => {
+  let exits = 0;
+  const h = createDesktopHarness(async cmd => {
+    assert.equal(cmd, 'account_logout');
+    exits++;
+    return {localCleared:true,cleanupErrors:[]};
+  });
+  setupDeviceActions(h);
+  h.eval("state.account.mustChangePassword=true;openForcePasswordDialog('temporary');confirmAction=async()=>false");
+  const click = h.getEl('force-password-logout-btn').listeners.get('click')[0];
+  await click();
+  assert.equal(h.getEl('force-password-dialog').open, true);
+  assert.equal(exits, 0);
+  h.eval('confirmAction=async()=>true');
+  await click();
+  assert.equal(exits, 1);
+  assert.equal(h.getEl('force-password-dialog').open, false);
+  assert.equal(h.getEl('force-current-password').value, '');
+  assert.equal(h.eval('state.account.loggedIn'), false);
+});
+
+for (const backendState of ['Running','Starting','Stopped','NeedsMachineAuth','NeedsLogin','NoState']) {
+  test(`Startup enrollment respects ${backendState} and does not repeat on directory refresh`, async () => {
+    let attempts = 0;
+    const h = createDesktopHarness(async cmd => {
+      if (cmd === 'account_get_session') return {loggedIn:true,username:'alice'};
+      if (cmd === 'account_auto_enroll') attempts++;
+      return cmd === 'account_list_devices' ? [] : {activeGrants:[]};
+    });
+    setupDeviceActions(h);
+    h.eval(`state.status={backendState:'${backendState}'}`);
+    await h.eval('loadAccountSession(true, true)');
+    await h.eval('loadAccountSession(true)');
+    assert.equal(attempts, ['NeedsLogin','NoState'].includes(backendState) ? 1 : 0);
+  });
+}
+
+test('macOS daemon failure replaces the cached zero-peer state and clears on recovery', () => {
+  const h = createDesktopHarness();
+  h.eval(`state.meta={platform:'macos'}; state.account={loggedIn:true};
+    state.status={backendState:'Running'}; state.devices=[]; renderDevicesList()`);
+  const title = () => h.getEl('devices-list-wrap').children[0].children[0].textContent;
+  assert.match(title(), /没有可连接/);
+  h.eval(`state.status=null; state.networkIssue='授权已取消'; renderDevicesList()`);
+  assert.match(title(), /本机网络服务/);
+  h.eval(`state.networkIssue=''; state.status={backendState:'Running'}; renderDevicesList()`);
+  assert.match(title(), /没有可连接/);
+});

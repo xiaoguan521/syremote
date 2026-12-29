@@ -53,6 +53,8 @@ const state = {
   lastListSignature: '',
   editAuthServer: false,
   hostHealthy: false,
+  networkIssue: '',
+  awaitingMacStartup: false,
   serveHint: '',
   contextEpoch: 1,
   assistSelfSeq: 0,
@@ -61,6 +63,7 @@ const state = {
 
 function bumpDesktopContextEpoch() {
   state.contextEpoch += 1;
+  state.awaitingMacStartup = false;
   state.pendingAssistWrite = null;
   state.assistSelfSeq += 1;
   state.accountSessionSeq = (state.accountSessionSeq || 0) + 1;
@@ -693,6 +696,10 @@ function renderDevicesList(force = false) {
   const sig = JSON.stringify({
     query,
     scope: state.scope,
+    loggedIn: state.account.loggedIn,
+    network: state.status?.backendState,
+    issue: state.networkIssue,
+    enrolling: state.autoEnrolling,
     connecting: [...state.connectingIds],
     items: filtered.map((d) => [d.id, d.hostName, d.os, d.online, isDeviceControllable(d), d.probe && d.probe.url, d.isDirect, d.probe && d.probe.activeSessions]),
   });
@@ -741,6 +748,15 @@ function renderDevicesList(force = false) {
       invBtn.textContent = '使用邀请链接';
       invBtn.addEventListener('click', () => showView('settings', 'advanced'));
       actions.append(loginBtn, invBtn);
+    } else if (state.networkIssue) {
+      h.textContent = '本机网络服务尚未就绪';
+      p.textContent = state.networkIssue;
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-primary btn-sm';
+      retry.textContent = state.meta?.platform === 'macos' ? '授权并启动网络服务' : '重试启动';
+      retry.addEventListener('click', () => $('btn-start-service').click());
+      actions.appendChild(retry);
     } else if (state.account.loggedIn && state.status?.backendState !== 'Running') {
       h.textContent = state.autoEnrolling ? '正在自动接入网络...' : '本机尚未接入网络';
       p.textContent = `已登录账号 @${state.account.username || ''}，点击接入后即可同步并连接名下电脑。`;
@@ -890,8 +906,9 @@ function syncHostState(enabled, hostHealthy, online) {
     sideState.className = 'nav-state warn';
     desc.textContent = online ? '正在启动本机远控服务，请稍候。' : '本机尚未连接到网络，接入后即可接受远程控制。';
     shareRow.hidden = true;
-    macHint.classList.add('hidden');
+    macHint.classList.toggle('hidden', !isMac);
   }
+  $('mac-open-host').disabled = !hostHealthy;
 
   $('diag-host-health').textContent = !checked ? '已关闭' : (hostHealthy ? '就绪' : '未就绪');
 }
@@ -924,7 +941,13 @@ async function requestToggleHost(wantEnable, triggerEl = null) {
   try {
     await invoke('toggle_host', { enabled: wantEnable });
     await refresh(true);
-    showToast(wantEnable ? '已开启本机访问' : '已关闭本机访问');
+    if (wantEnable && state.meta?.platform === 'macos') {
+      showToast('已开启本机访问，请在 TailRemote 确认屏幕录制和辅助功能权限。', 5000);
+      try { await invoke('open_mac_privacy', {kind:'host'}); }
+      catch { showToast('请在本机访问页点击「打开授权窗口」。'); }
+    } else {
+      showToast(wantEnable ? '已开启本机访问' : '已关闭本机访问');
+    }
   } catch (err) {
     showToast(`操作失败: ${stripErrorPrefix(err)}`, 4500);
     await refresh(true);
@@ -1019,6 +1042,7 @@ async function refresh(isManual = false) {
     state.selfUrls = Array.isArray(devRes.selfUrls) ? devRes.selfUrls : [];
     if (devRes.quota) renderQuota(devRes.quota);
 
+    state.networkIssue = '';
     if (!devRes.ok) {
       state.devices = [];
       state.status = null;
@@ -1033,7 +1057,9 @@ async function refresh(isManual = false) {
 
       if (devRes.daemonHint || devRes.serviceStatus === 'STOPPED' || devRes.serviceStatus === 'NOT_INSTALLED') {
         $('service-alert').classList.remove('hidden');
-        $('service-alert-msg').textContent = devRes.daemonHint || '内置网络服务未启动';
+        state.networkIssue = devRes.daemonHint || (state.meta?.platform === 'macos'
+          ? '内置 Tailscale 需要管理员授权以创建 VPN 虚拟网卡。' : '内置网络服务未启动');
+        $('service-alert-msg').textContent = state.networkIssue;
       } else {
         $('service-alert').classList.add('hidden');
       }
@@ -1048,6 +1074,12 @@ async function refresh(isManual = false) {
     if (devRes.serveHint && cfg.hostEnabled) $('service-alert-msg').textContent = devRes.serveHint;
 
     state.status = devRes.status;
+    if (state.awaitingMacStartup && state.status?.backendState) {
+      state.awaitingMacStartup = false;
+      if (['NeedsLogin', 'NoState'].includes(state.status.backendState)) {
+        void runAutoEnrollForAccount(false);
+      }
+    }
     state.devices = Array.isArray(devRes.devices) ? devRes.devices : [];
 
     const backendState = (devRes.status && devRes.status.backendState) || 'Running';
@@ -1130,7 +1162,7 @@ async function refreshAccountDevices() {
 
 function openForcePasswordDialog(prefillCurrent = '') {
   const dlg = $('force-password-dialog');
-  if (!dlg) return;
+  if (!dlg || dlg.open) return;
   $('force-current-password').value = prefillCurrent || '';
   $('force-new-password').value = '';
   $('force-confirm-password').value = '';
@@ -1146,6 +1178,7 @@ function openForcePasswordDialog(prefillCurrent = '') {
 async function runAutoEnrollForAccount(silent = true) {
   if (!state.account?.loggedIn || state.account.mustChangePassword || state.autoEnrolling) return;
   const epoch = state.contextEpoch;
+  state.awaitingMacStartup = false;
   state.autoEnrolling = true;
   renderDevicesList(true);
   try {
@@ -1169,7 +1202,7 @@ async function runAutoEnrollForAccount(silent = true) {
   }
 }
 
-async function loadAccountSession(refreshRemote = false) {
+async function loadAccountSession(refreshRemote = false, startup = false) {
   state.accountSessionSeq = (state.accountSessionSeq || 0);
   state.accountDevicesSeq = (state.accountDevicesSeq || 0);
   const epoch = state.contextEpoch;
@@ -1182,21 +1215,21 @@ async function loadAccountSession(refreshRemote = false) {
     renderAccountUI();
     renderDevicesList(true);
     if (state.account.loggedIn && state.account.mustChangePassword) {
-      openForcePasswordDialog('');
+      state.accountDevices = [];
+      state.assistSelf = null;
+      if (!$('force-password-dialog').open) openForcePasswordDialog();
     } else if (state.account.loggedIn) {
       refreshAccountDevices();
       loadAssistSelf(true);
-      if (
-        refreshRemote
-        && state.status
-        && state.status.backendState !== 'Running'
-        && !state.autoEnrollAttempted
-      ) {
-        state.autoEnrollAttempted = true;
+      // A session refresh after login, rename or delete must never issue a
+      // second enrollment request. Respect pause and pending device approval.
+      if (startup && refreshRemote && state.meta?.platform === 'macos' && !state.status) {
+        // The native launch may still be waiting for the system password prompt.
+        state.awaitingMacStartup = true;
+      } else if (startup && refreshRemote && ['NoState', 'NeedsLogin'].includes(state.status?.backendState)) {
         runAutoEnrollForAccount(true);
       }
     } else {
-      state.autoEnrollAttempted = false;
       state.accountDevices = [];
       state.assistSelf = null;
       $('sidebar-assist-badge').classList.add('hidden');
@@ -1298,7 +1331,7 @@ function renderAssistView() {
         endBtn.disabled = true;
         try {
           await invoke('assist_revoke_grant', { grantId: g.id });
-          showToast('已结束本次协助授权');
+          showToast('授权已撤销，尚未确认画面断开');
           await loadAssistSelf();
           await refresh(true);
         } catch (err) {
@@ -1420,7 +1453,7 @@ async function updateAssistConfigWithGuard(payload) {
 async function loadAssistSelf(silent = false) {
   // A successful write already returns a complete snapshot. A background
   // read must not supersede it, even if that read fails.
-  if (!state.account?.loggedIn || state.pendingAssistWrite) return;
+  if (!state.account?.loggedIn || state.account.mustChangePassword || state.pendingAssistWrite) return;
   const epoch = state.contextEpoch;
   const seq = (state.assistSelfSeq += 1);
   try {
@@ -1761,6 +1794,7 @@ function setupEvents() {
       e.preventDefault();
     });
     const submitForcePwd = async () => {
+      if ($('force-password-submit-btn').disabled) return;
       const currentPassword = $('force-current-password').value;
       const newPassword = $('force-new-password').value;
       const confirmPassword = $('force-confirm-password').value;
@@ -1812,30 +1846,27 @@ function setupEvents() {
     $('force-confirm-password').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); submitForcePwd(); }
     });
-    $('force-password-logout-btn').addEventListener('click', async () => {
-      forcePwdDialog.close();
-      await $('account-logout-btn')?.click();
-    });
+    $('force-password-logout-btn').addEventListener('click', logoutAccount);
   }
 
   $('btn-account-auto-enroll').addEventListener('click', async () => {
     const btn = $('btn-account-auto-enroll');
     btn.disabled = true;
     try {
-      await invoke('account_auto_enroll', { hostname: $('input-hostname').value.trim() || null });
-      showToast('本机已同步到当前账号');
-      await refresh(true);
-      await loadAccountSession(true);
-    } catch (err) {
-      showToast(`同步失败: ${stripErrorPrefix(err)}`, 4500);
+      await runAutoEnrollForAccount(false);
     } finally {
       btn.disabled = false;
     }
   });
 
-  $('btn-account-logout').addEventListener('click', async () => {
+  async function logoutAccount() {
+    if ($('force-password-submit-btn').disabled) return;
     const ok = await confirmAction('退出账号？', '退出后将清除本机登录状态并退出当前分组网络。', '退出账号', '取消', true);
-    if (!ok) return;
+    if (!ok || $('force-password-submit-btn').disabled) return;
+    if (forcePwdDialog?.open) forcePwdDialog.close();
+    for (const id of ['force-current-password','force-new-password','force-confirm-password']) {
+      $(id).value = '';
+    }
     let result;
     try {
       result = await invoke('account_logout', { disconnectNetwork: true });
@@ -1861,7 +1892,8 @@ function setupEvents() {
     showSettingsSub(null);
     await refresh(true);
     showToast(issues.length ? `当前会话已结束。${issues.join('；')}` : '已退出账号', issues.length ? 8000 : 2800);
-  });
+  }
+  $('btn-account-logout').addEventListener('click', logoutAccount);
 
   // Assist controls
   $('assist-tab-out').addEventListener('click', () => setAssistMode('out'));
@@ -2227,15 +2259,30 @@ function setupEvents() {
     }
   });
 
+  for (const [id, kind] of [['mac-open-host', 'host'], ['mac-screen', 'screen'], ['mac-control', 'control']]) {
+    $(id).addEventListener('click', async () => {
+      if (state.meta?.platform !== 'macos') return;
+      try { await invoke('open_mac_privacy', { kind }); }
+      catch (err) { showToast(stripErrorPrefix(err)); }
+    });
+  }
   // Service & Network Actions
   $('btn-start-service').addEventListener('click', async () => {
     const btn = $('btn-start-service');
     btn.disabled = true;
     try {
+      state.awaitingMacStartup = false;
+      btn.textContent = '启动中…';
       const res = await invoke('start_service');
       showToast(res.success ? '网络服务已启动' : (res.hint || '启动失败'), 4500);
-      setTimeout(() => refresh(true), 1200);
+      await refresh(true);
+      if (res.success && state.meta?.platform === 'macos' && ['NeedsLogin', 'NoState'].includes(state.status?.backendState)) {
+        await runAutoEnrollForAccount(false);
+      }
+    } catch (err) {
+      showToast(stripErrorPrefix(err));
     } finally {
+      btn.textContent = '重试启动';
       btn.disabled = false;
     }
   });
@@ -2343,7 +2390,7 @@ function startPolling() {
   state.timer = setInterval(() => {
     if (document.hidden) return;
     refresh(false);
-    if (state.account?.loggedIn && ++visibleTicks % 6 === 0) refreshAccountDevices();
+    if (state.account?.loggedIn && !state.account.mustChangePassword && ++visibleTicks % 6 === 0) refreshAccountDevices();
   }, 5000);
 }
 
@@ -2354,7 +2401,7 @@ async function init() {
   await loadMeta();
   await loadAccountSession(false);
   await refresh(true);
-  await loadAccountSession(true);
+  await loadAccountSession(true, true);
   startPolling();
   if (!state.config || state.config.autoCheckUpdates !== false) {
     runUpdateCheck(true);

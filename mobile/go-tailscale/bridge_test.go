@@ -1,9 +1,14 @@
 package syremotets
 
 import (
+	"context"
+	"encoding/json"
 	"net/netip"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"tailscale.com/net/dns"
 	"tailscale.com/util/dnsname"
@@ -150,5 +155,61 @@ func TestQuotaUnknownAndServerManaged(t *testing.T) {
 	q.setAuthority("me", "server", &ServerQuota{Metered: false, LimitBytes: 500})
 	if q.Snapshot().ServerStatus.Metered {
 		t.Fatal("exemption not applied")
+	}
+}
+
+// Exercise the real backend with a fresh profile and no platform VPN.
+// Run in a child so the engine's global hooks never leak into other tests.
+func TestColdStart(t *testing.T) {
+	if os.Getenv("SYREMOTE_TEST_COLD_START") == "1" {
+		dir := t.TempDir()
+		if err := Init(dir, "test-phone", nil); err != nil {
+			t.Fatal(err)
+		}
+		defer Shutdown()
+		if err := Init(dir, "test-phone", nil); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := GetDevicesJSON()
+		var result DevicesResponseDTO
+		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result.Status == nil || result.VPNActive {
+			t.Fatalf("invalid cold start status: %v / %s", err, raw)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestColdStart$")
+	cmd.Env = append(os.Environ(), "SYREMOTE_TEST_COLD_START=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cold start failed: %v (%v) %s", err, ctx.Err(), out)
+	}
+}
+
+func TestRegrantRebuildsSameRoutesAndRetriesFailure(t *testing.T) {
+	attempts := 0
+	f := newVPNFacade(1280, func(VPNRouteConfig) error {
+		attempts++
+		if attempts == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	})
+	f.suspend()
+	if err := f.Set(&router.Config{LocalAddrs: []netip.Prefix{netip.MustParsePrefix("100.64.0.2/32")}}); err != nil {
+		t.Fatal(err)
+	}
+	if f.ReconfigureVPN() != nil || attempts != 0 {
+		t.Fatal("attempted VPN before consent")
+	}
+	if f.resume() != os.ErrPermission {
+		t.Fatal("lost establishment failure")
+	}
+	if f.resume() != nil || f.ReconfigureVPN() != nil || attempts != 2 {
+		t.Fatal("failed to retry or duplicated interface")
+	}
+	f.suspend()
+	if f.resume() != nil || attempts != 3 {
+		t.Fatal("did not restore VPN with unchanged routes")
 	}
 }

@@ -113,6 +113,10 @@ type engineRuntime struct {
 
 var rt engineRuntime
 
+// Serialize lifecycle transitions separately. Engine construction calls back
+// synchronously into logging, hostname and VPN hooks that acquire rt.mu.
+var lifecycleMu sync.Mutex
+
 func logLine(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	log.Printf("[syremotets] %s", msg)
@@ -126,17 +130,23 @@ func logLine(format string, args ...any) {
 
 // Init starts the embedded Tailscale LocalBackend in the given private dataDir.
 func Init(dataDir string, hostname string, cb PlatformCallback) error {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
 
+	rt.mu.Lock()
 	if rt.initialized {
-		rt.callback = cb
+		// An Activity may have captured nil just before the service bound.
+		if cb != nil {
+			rt.callback = cb
+		}
+		rt.mu.Unlock()
 		if cb != nil {
 			setPlatformProtect(cb.ProtectFD)
 		}
 		return nil
 	}
 
+	rt.mu.Unlock()
 	if strings.TrimSpace(dataDir) == "" {
 		return errors.New("dataDir is required")
 	}
@@ -173,10 +183,12 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 	})
 	hostinfo.SetApp("syremote-android")
 
+	rt.mu.Lock()
 	rt.dataDir = dataDir
 	rt.callback = cb
 	rt.hostname = cleanHost
 	rt.quota = newRelayQuotaTracker(filepath.Join(dataDir, "relay-quota.json"), defaultRelayLimitBytes)
+	rt.mu.Unlock()
 
 	if cb != nil {
 		setPlatformProtect(cb.ProtectFD)
@@ -207,7 +219,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		callback := rt.callback
 		rt.mu.Unlock()
 		if callback == nil {
-			return nil
+			return errors.New("VPN service unavailable")
 		}
 		raw, err := json.Marshal(cfg)
 		if err != nil {
@@ -218,7 +230,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 			return err
 		}
 		if fd < 0 {
-			return nil
+			return errors.New("VPN interface unavailable")
 		}
 		dev, _, err := wrapTunFD(fd)
 		if err != nil {
@@ -232,6 +244,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		return nil
 	})
 
+	facade.suspend()
 	eng, err := wgengine.NewUserspaceEngine(logf, wgengine.Config{
 		Tun:            mtun,
 		Router:         facade,
@@ -287,6 +300,8 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		IdleConnTimeout:     30 * time.Second,
 	}
 
+	prefs := lb.Prefs()
+	rt.mu.Lock()
 	rt.multiTUN = mtun
 	rt.facade = facade
 	rt.netMon = netMon
@@ -300,7 +315,6 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 	rt.initialized = true
 
 	// Hydrate cached prefs into runtime DTO fields.
-	prefs := lb.Prefs()
 	if prefs.Valid() {
 		rt.loginServer = prefs.ControlURL()
 		if prefs.Hostname() != "" {
@@ -308,6 +322,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		}
 	}
 
+	rt.mu.Unlock()
 	logLine("Embedded Tailscale backend initialized in %s", dataDir)
 	return nil
 }
@@ -361,7 +376,7 @@ func NotifyVPNGranted() error {
 		lb.DebugRebind()
 	}
 	if facade != nil {
-		return facade.ReconfigureVPN()
+		return facade.resume()
 	}
 	return nil
 }
@@ -429,6 +444,12 @@ func Disconnect() error {
 	lb := rt.backend
 	mtun := rt.multiTUN
 	cb := rt.callback
+	facade := rt.facade
+	rt.mu.Unlock()
+	if facade != nil {
+		facade.suspend()
+	}
+	rt.mu.Lock()
 	rt.vpnActive = false
 	rt.mu.Unlock()
 	if lb == nil {
@@ -454,6 +475,12 @@ func Logout() error {
 	lb := rt.backend
 	mtun := rt.multiTUN
 	cb := rt.callback
+	facade := rt.facade
+	rt.mu.Unlock()
+	if facade != nil {
+		facade.suspend()
+	}
+	rt.mu.Lock()
 	rt.vpnActive = false
 	rt.mu.Unlock()
 	if lb == nil {
@@ -656,6 +683,8 @@ func GetDevicesJSON() (string, error) {
 	resp.Status = statusDTO
 	if st.BackendState == "Running" {
 		resp.OK = true
+	}
+	if resp.OK && vpnActive {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		resp.Devices = probeAllPeers(ctx, client, peers)
 		cancel()
@@ -674,12 +703,17 @@ func GetDevicesJSON() (string, error) {
 
 // Shutdown cleanly closes the embedded Tailscale engine and TUN device.
 func Shutdown() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
 	rt.mu.Lock()
 	eng := rt.engine
 	mtun := rt.multiTUN
 	cb := rt.callback
 	rt.initialized = false
 	rt.vpnActive = false
+	rt.callback = nil
+	rt.netMon = nil
+	rt.facade = nil
 	rt.backend = nil
 	rt.engine = nil
 	rt.multiTUN = nil
