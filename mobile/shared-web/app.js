@@ -714,6 +714,13 @@ function renderDevices() {
       p.textContent = platform === 'ios' ? '也可点击右上角＋直接添加电脑链接。' : '登录账号后自动同步你的设备。';
       btn.textContent = '登录';
       btn.addEventListener('click', () => switchTab('tab-me', 'account'));
+    } else if (platform === 'android' && state.account.loggedIn && !state.vpnRunning) {
+      h.textContent = state.vpnBusy ? '正在申请 VPN 并接入...' : '本机尚未接入网络';
+      p.textContent = '授权 VPN 后即可自动连接你的设备，无需安装官方 Tailscale。';
+      btn.className = 'btn btn-primary btn-sm';
+      btn.textContent = state.vpnBusy ? '接入中...' : '授权并接入网络';
+      btn.disabled = Boolean(state.vpnBusy);
+      btn.addEventListener('click', () => autoEnrollAndroid());
     } else {
       h.textContent = '暂时没有可连接的电脑';
       p.textContent = '在另一台电脑登录同一账号，开启「允许远程控制本机」。';
@@ -742,6 +749,36 @@ function renderDevices() {
     nodes.push(details);
   }
   container.replaceChildren(...nodes);
+}
+
+async function autoEnrollAndroid() {
+  if (platform !== 'android' || !state.account.loggedIn || state.account.mustChangePassword) return;
+  const enrollBtn = $('btn-mobile-account-enroll');
+  if (state.vpnBusy || enrollBtn?.disabled) return;
+  const epoch = state.contextEpoch;
+  state.vpnBusy = true;
+  if (enrollBtn) enrollBtn.disabled = true;
+  renderDevices();
+  try {
+    const res = await callSyRemoteAPI('POST', '/devices/enroll');
+    // G02: Discard stale enroll credentials if user logged out or switched context.
+    if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
+    if (!res || !res.loginServer || !res.authKey) {
+      throw new Error('服务器未返回有效的入网凭据');
+    }
+    showToast('正在接入网络，请允许系统 VPN 授权');
+    await callAndroidAsync('enrollWithOp', res.loginServer, res.authKey, '');
+    if (epoch === state.contextEpoch && state.account.loggedIn) {
+      await refresh(true);
+    }
+  } catch (err) {
+    if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
+    showToast(`接入失败: ${err.message || err}`);
+  } finally {
+    state.vpnBusy = false;
+    if (enrollBtn) enrollBtn.disabled = false;
+    if (epoch === state.contextEpoch) renderDevices();
+  }
 }
 
 function normalizeServerBase(raw) {
@@ -1415,7 +1452,11 @@ function setupEvents() {
       }
       showToast('已登录');
       switchTab('tab-devices');
-      await refresh(true);
+      if (platform === 'android') {
+        autoEnrollAndroid();
+      } else {
+        await refresh(true);
+      }
     } catch (err) {
       errEl.textContent = err.message || '登录失败';
       errEl.hidden = false;
@@ -1472,7 +1513,11 @@ function setupEvents() {
         renderAccountCard();
         showToast('新密码已设置成功');
         switchTab('tab-devices');
-        await refresh(true);
+        if (platform === 'android') {
+          autoEnrollAndroid();
+        } else {
+          await refresh(true);
+        }
       } catch (err) {
         errEl.textContent = err.message || '修改密码失败';
         errEl.hidden = false;
@@ -1488,26 +1533,7 @@ function setupEvents() {
 
   $('btn-mobile-account-enroll').addEventListener('click', async () => {
     if (platform === 'android' && state.account.loggedIn) {
-      const btn = $('btn-mobile-account-enroll');
-      if (btn.disabled) return;
-      const epoch = state.contextEpoch;
-      btn.disabled = true;
-      try {
-        const res = await callSyRemoteAPI('POST', '/devices/enroll');
-        // G02: Discard stale enroll credentials if user logged out or switched context.
-        if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
-        if (!res || !res.loginServer || !res.authKey) {
-          throw new Error('服务器未返回有效的入网凭据');
-        }
-        showToast('正在接入网络，请确认系统 VPN 授权');
-        await callAndroidAsync('enrollWithOp', res.loginServer, res.authKey, '');
-        if (epoch === state.contextEpoch && state.account.loggedIn) refresh(true);
-      } catch (err) {
-        if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
-        showToast(`接入失败: ${err.message || err}`);
-      } finally {
-        btn.disabled = false;
-      }
+      await autoEnrollAndroid();
       return;
     }
     refresh(true);

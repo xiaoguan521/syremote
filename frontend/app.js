@@ -741,6 +741,21 @@ function renderDevicesList(force = false) {
       invBtn.textContent = '使用邀请链接';
       invBtn.addEventListener('click', () => showView('settings', 'advanced'));
       actions.append(loginBtn, invBtn);
+    } else if (state.account.loggedIn && state.status?.backendState !== 'Running') {
+      h.textContent = state.autoEnrolling ? '正在自动接入网络...' : '本机尚未接入网络';
+      p.textContent = `已登录账号 @${state.account.username || ''}，点击接入后即可同步并连接名下电脑。`;
+      const enrollBtn = document.createElement('button');
+      enrollBtn.type = 'button';
+      enrollBtn.className = 'btn btn-primary btn-sm';
+      enrollBtn.textContent = state.autoEnrolling ? '接入中...' : '接入网络';
+      enrollBtn.disabled = Boolean(state.autoEnrolling);
+      enrollBtn.addEventListener('click', () => runAutoEnrollForAccount(false));
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn btn-secondary btn-sm';
+      retryBtn.textContent = '重新检测';
+      retryBtn.addEventListener('click', () => refresh(true));
+      actions.append(enrollBtn, retryBtn);
     } else {
       h.textContent = '暂时没有可连接的电脑';
       p.textContent = '在另一台电脑登录同一账号，开启「允许远程控制本机」。';
@@ -1128,6 +1143,32 @@ function openForcePasswordDialog(prefillCurrent = '') {
   }
 }
 
+async function runAutoEnrollForAccount(silent = true) {
+  if (!state.account?.loggedIn || state.account.mustChangePassword || state.autoEnrolling) return;
+  const epoch = state.contextEpoch;
+  state.autoEnrolling = true;
+  renderDevicesList(true);
+  try {
+    const hostname = $('input-hostname')?.value.trim() || null;
+    await invoke('account_auto_enroll', { hostname });
+    if (epoch !== state.contextEpoch) return;
+    await refresh(true);
+    await refreshAccountDevices();
+    await loadAssistSelf(true);
+    if (!silent) showToast('本机已成功接入网络');
+  } catch (err) {
+    if (epoch !== state.contextEpoch) return;
+    if (!silent) {
+      showToast(`接入网络失败：${stripErrorPrefix(err)}`);
+    } else {
+      console.warn('auto enroll failed:', err);
+    }
+  } finally {
+    state.autoEnrolling = false;
+    if (epoch === state.contextEpoch) renderDevicesList(true);
+  }
+}
+
 async function loadAccountSession(refreshRemote = false) {
   state.accountSessionSeq = (state.accountSessionSeq || 0);
   state.accountDevicesSeq = (state.accountDevicesSeq || 0);
@@ -1139,12 +1180,23 @@ async function loadAccountSession(refreshRemote = false) {
     if (epoch !== state.contextEpoch || sessSeq !== state.accountSessionSeq) return;
     state.account = sess || { loggedIn: false };
     renderAccountUI();
+    renderDevicesList(true);
     if (state.account.loggedIn && state.account.mustChangePassword) {
       openForcePasswordDialog('');
     } else if (state.account.loggedIn) {
       refreshAccountDevices();
       loadAssistSelf(true);
+      if (
+        refreshRemote
+        && state.status
+        && state.status.backendState !== 'Running'
+        && !state.autoEnrollAttempted
+      ) {
+        state.autoEnrollAttempted = true;
+        runAutoEnrollForAccount(true);
+      }
     } else {
+      state.autoEnrollAttempted = false;
       state.accountDevices = [];
       state.assistSelf = null;
       $('sidebar-assist-badge').classList.add('hidden');
@@ -2300,6 +2352,7 @@ async function init() {
   applyProVisibility();
   setupEvents();
   await loadMeta();
+  await loadAccountSession(false);
   await refresh(true);
   await loadAccountSession(true);
   startPolling();
