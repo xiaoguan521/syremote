@@ -1509,6 +1509,7 @@ async fn account_get_session(
             sess.display_name = info.display_name.clone();
             sess.plan = info.plan.clone();
             sess.is_admin = info.is_admin;
+            sess.must_change_password = info.must_change_password;
             sess.headscale_user_id = info.headscale_user_id;
             let mut store = state.account_session.lock().unwrap();
             if !store.commit(&state.paths.session_file, Some(revision), sess.clone())? {
