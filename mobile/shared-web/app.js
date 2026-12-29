@@ -157,6 +157,16 @@ const nativeBridge = {
   },
 };
 
+function openMobileForcePasswordDialog(prefillCurrent = '') {
+  const dlg = $('mobile-force-password-dialog');
+  if (!dlg) return;
+  $('mobile-force-current-password').value = prefillCurrent || '';
+  $('mobile-force-new-password').value = '';
+  $('mobile-force-confirm-password').value = '';
+  $('mobile-force-password-error').hidden = true;
+  if (!dlg.open) dlg.showModal();
+}
+
 function parseAuthResponse(data) {
   if (!data || typeof data !== 'object') {
     throw new Error('登录响应格式无效');
@@ -173,6 +183,7 @@ function parseAuthResponse(data) {
     displayName: (account.displayName || account.username).trim(),
     plan: account.plan || 'free',
     isAdmin: Boolean(account.isAdmin),
+    mustChangePassword: Boolean(account.mustChangePassword),
     headscaleUserId: Number(account.headscaleUserId) || 0,
     devicesCount: Number(account.devicesCount) || 0,
   };
@@ -1397,6 +1408,11 @@ function setupEvents() {
       saveAccount();
       $('mobile-auth-password').value = '';
       renderAccountCard();
+      if (parsed.mustChangePassword) {
+        openMobileForcePasswordDialog(password);
+        showToast('密码已被重置，请先设置新密码');
+        return;
+      }
       showToast('已登录');
       switchTab('tab-devices');
       await refresh(true);
@@ -1407,6 +1423,68 @@ function setupEvents() {
       btn.disabled = false;
     }
   });
+
+  const mobileForcePwdDlg = $('mobile-force-password-dialog');
+  if (mobileForcePwdDlg) {
+    mobileForcePwdDlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+    });
+    $('mobile-force-password-submit').addEventListener('click', async () => {
+      const currentPassword = $('mobile-force-current-password').value;
+      const newPassword = $('mobile-force-new-password').value;
+      const confirmPassword = $('mobile-force-confirm-password').value;
+      const errEl = $('mobile-force-password-error');
+      const submitBtn = $('mobile-force-password-submit');
+      errEl.hidden = true;
+      if (!currentPassword || !newPassword) {
+        errEl.textContent = '请填写当前临时密码和新密码';
+        errEl.hidden = false;
+        return;
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        errEl.textContent = '新密码长度需在 6-128 位之间';
+        errEl.hidden = false;
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        errEl.textContent = '两次输入的新密码不一致';
+        errEl.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        const data = await callSyRemoteAPI('POST', '/auth/change-password', {
+          currentPassword,
+          newPassword,
+        });
+        const parsed = parseAuthResponse(data);
+        bumpContextEpoch();
+        state.account = {
+          loggedIn: true,
+          serverUrl: state.account.serverUrl,
+          ...parsed,
+        };
+        saveAccount();
+        $('mobile-force-current-password').value = '';
+        $('mobile-force-new-password').value = '';
+        $('mobile-force-confirm-password').value = '';
+        mobileForcePwdDlg.close();
+        renderAccountCard();
+        showToast('新密码已设置成功');
+        switchTab('tab-devices');
+        await refresh(true);
+      } catch (err) {
+        errEl.textContent = err.message || '修改密码失败';
+        errEl.hidden = false;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+    $('mobile-force-password-logout').addEventListener('click', () => {
+      mobileForcePwdDlg.close();
+      $('btn-mobile-account-logout')?.click();
+    });
+  }
 
   $('btn-mobile-account-enroll').addEventListener('click', async () => {
     if (platform === 'android' && state.account.loggedIn) {

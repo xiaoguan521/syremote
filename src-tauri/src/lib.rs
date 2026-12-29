@@ -15,7 +15,8 @@ use crate::core::service::{build_service_query_args, parse_service_status};
 use crate::core::tailscale::{
     build_advertise_exit_node_args, build_clear_exit_node_args, build_down_args,
     build_logout_args, build_serve_args, build_serve_off_args, build_set_exit_node_args,
-    build_up_args, device_urls, parse_enroll_string, parse_status, probe_device, redact_args,
+    build_up_args, device_urls, non_default_flags_retry_args, parse_enroll_string, parse_status,
+    probe_device, redact_args, redact_sensitive_text,
     validate_viewer_url, DeviceEntry, EnrollOptions, ParsedEnroll, ProbeResult, TailscaleStatus,
 };
 use crate::core::updater::{
@@ -192,12 +193,12 @@ impl AppState {
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = redact_sensitive_text(String::from_utf8_lossy(&output.stderr).trim());
             Err(format!(
                 "tailscale exited with {}: {}\n{}",
                 output.status,
                 redact_args(&full_args).join(" "),
-                stderr.trim()
+                stderr
             ))
         }
     }
@@ -1150,7 +1151,13 @@ impl AppState {
             });
         }
 
-        self.run_cli(args, Duration::from_secs(60)).await?;
+        if let Err(err) = self.run_cli(args.clone(), Duration::from_secs(60)).await {
+            if let Some(retry_args) = non_default_flags_retry_args(&args, &err) {
+                self.run_cli(retry_args, Duration::from_secs(60)).await?;
+            } else {
+                return Err(err);
+            }
+        }
         self.quota.lock().unwrap().reset_for_new_enrollment("");
 
         let host_enabled = {
@@ -1248,6 +1255,7 @@ impl AppState {
             display_name: auth.account.display_name.clone(),
             plan: auth.account.plan.clone(),
             is_admin: auth.account.is_admin,
+            must_change_password: auth.account.must_change_password,
             headscale_user_id: auth.account.headscale_user_id,
         };
         self.account_session.lock().unwrap().commit(
@@ -1550,7 +1558,7 @@ async fn account_register(
     let mut enroll_error = None;
     let mut status = None;
 
-    if auto_enroll.unwrap_or(true) {
+    if auto_enroll.unwrap_or(true) && !auth.account.must_change_password {
         match account::request_enroll_key(&state.http_client, &sess).await {
             Ok(ek) => {
                 match state
@@ -1609,7 +1617,7 @@ async fn account_login(
     let mut enroll_error = None;
     let mut status = None;
 
-    if auto_enroll.unwrap_or(true) {
+    if auto_enroll.unwrap_or(true) && !auth.account.must_change_password {
         let already_running = state
             .fetch_status_raw(Duration::from_secs(2))
             .await
@@ -1661,6 +1669,70 @@ async fn account_login(
                 Err(err) => {
                     enroll_error = Some(err);
                 }
+            }
+        }
+    }
+
+    Ok(AccountAuthActionResult {
+        session: public,
+        enrolled,
+        enroll_error,
+        status,
+    })
+}
+
+#[tauri::command]
+async fn account_change_password(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    current_password: String,
+    new_password: String,
+    auto_enroll: Option<bool>,
+) -> Result<AccountAuthActionResult, String> {
+    let _auth = state.auth_change.lock().await;
+    let sess = state.require_session()?;
+    let auth = account::change_password(
+        &state.http_client,
+        &sess,
+        &current_password,
+        &new_password,
+    )
+    .await?;
+    let next_sess = state.persist_auth_session(&sess.server_url, &auth)?;
+    let mut public = PublicAccountSession::from(&next_sess);
+    public.devices_count = auth.account.devices_count;
+
+    let mut enrolled = false;
+    let mut enroll_error = None;
+    let mut status = None;
+
+    if auto_enroll.unwrap_or(true) {
+        match account::request_enroll_key(&state.http_client, &next_sess).await {
+            Ok(ek) => {
+                match state
+                    .enroll_internal(
+                        &app,
+                        EnrollOptions {
+                            login_server: ek.login_server,
+                            auth_key: ek.auth_key,
+                            hostname: String::new(),
+                            exit_node: String::new(),
+                            advertise_exit_node: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(st) => {
+                        enrolled = true;
+                        status = Some(st);
+                    }
+                    Err(err) => {
+                        enroll_error = Some(err);
+                    }
+                }
+            }
+            Err(err) => {
+                enroll_error = Some(err);
             }
         }
     }
@@ -2349,6 +2421,7 @@ pub fn run() {
             account_get_session,
             account_register,
             account_login,
+            account_change_password,
             account_logout,
             account_auto_enroll,
             account_list_devices,

@@ -1113,6 +1113,21 @@ async function refreshAccountDevices() {
   }
 }
 
+function openForcePasswordDialog(prefillCurrent = '') {
+  const dlg = $('force-password-dialog');
+  if (!dlg) return;
+  $('force-current-password').value = prefillCurrent || '';
+  $('force-new-password').value = '';
+  $('force-confirm-password').value = '';
+  $('force-password-error').hidden = true;
+  if (!dlg.open) dlg.showModal();
+  if (prefillCurrent) {
+    $('force-new-password').focus();
+  } else {
+    $('force-current-password').focus();
+  }
+}
+
 async function loadAccountSession(refreshRemote = false) {
   state.accountSessionSeq = (state.accountSessionSeq || 0);
   state.accountDevicesSeq = (state.accountDevicesSeq || 0);
@@ -1124,7 +1139,9 @@ async function loadAccountSession(refreshRemote = false) {
     if (epoch !== state.contextEpoch || sessSeq !== state.accountSessionSeq) return;
     state.account = sess || { loggedIn: false };
     renderAccountUI();
-    if (state.account.loggedIn) {
+    if (state.account.loggedIn && state.account.mustChangePassword) {
+      openForcePasswordDialog('');
+    } else if (state.account.loggedIn) {
       refreshAccountDevices();
       loadAssistSelf(true);
     } else {
@@ -1660,6 +1677,11 @@ function setupEvents() {
       $('auth-password-input').value = '';
       authDialog.close();
       renderAccountUI();
+      if (res.session.mustChangePassword) {
+        openForcePasswordDialog(password);
+        showToast('密码已被重置，请先设置新密码');
+        return;
+      }
       await refresh(true);
       await loadAccountSession(true);
       if (state.authReturnView === 'assist') {
@@ -1679,6 +1701,70 @@ function setupEvents() {
   $('auth-password-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); submitAccountAuth(); }
   });
+
+  // Force password change dialog (after admin reset)
+  const forcePwdDialog = $('force-password-dialog');
+  if (forcePwdDialog) {
+    forcePwdDialog.addEventListener('cancel', (e) => {
+      e.preventDefault();
+    });
+    const submitForcePwd = async () => {
+      const currentPassword = $('force-current-password').value;
+      const newPassword = $('force-new-password').value;
+      const confirmPassword = $('force-confirm-password').value;
+      const errEl = $('force-password-error');
+      const submitBtn = $('force-password-submit-btn');
+      errEl.hidden = true;
+      if (!currentPassword || !newPassword) {
+        errEl.textContent = '请填写当前临时密码和新密码';
+        errEl.hidden = false;
+        return;
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        errEl.textContent = '新密码长度需在 6-128 位之间';
+        errEl.hidden = false;
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        errEl.textContent = '两次输入的新密码不一致';
+        errEl.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = '提交中...';
+      try {
+        const res = await invoke('account_change_password', {
+          currentPassword,
+          newPassword,
+          autoEnroll: true,
+        });
+        bumpDesktopContextEpoch();
+        state.account = res.session;
+        $('force-current-password').value = '';
+        $('force-new-password').value = '';
+        $('force-confirm-password').value = '';
+        forcePwdDialog.close();
+        renderAccountUI();
+        await refresh(true);
+        await loadAccountSession(true);
+        showToast(res.enrollError ? `密码已更新，但本机接入失败：${res.enrollError}` : '新密码已设置成功');
+      } catch (err) {
+        errEl.textContent = stripErrorPrefix(err);
+        errEl.hidden = false;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '确认修改';
+      }
+    };
+    $('force-password-submit-btn').addEventListener('click', submitForcePwd);
+    $('force-confirm-password').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); submitForcePwd(); }
+    });
+    $('force-password-logout-btn').addEventListener('click', async () => {
+      forcePwdDialog.close();
+      await $('account-logout-btn')?.click();
+    });
+  }
 
   $('btn-account-auto-enroll').addEventListener('click', async () => {
     const btn = $('btn-account-auto-enroll');

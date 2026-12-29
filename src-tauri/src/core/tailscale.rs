@@ -260,7 +260,30 @@ pub fn is_valid_hostname(name: &str) -> bool {
 }
 
 pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError> {
-    let login_server = opts.login_server.trim().trim_end_matches('/');
+    let mut login_server = opts.login_server.trim().trim_end_matches('/').to_string();
+    let mut auth_key = opts.auth_key.trim().to_string();
+    let mut hostname = opts.hostname.trim().to_string();
+
+    if auth_key.contains("://") || auth_key.starts_with('{') || auth_key.contains("key=") {
+        if let Some(parsed) = parse_enroll_string(&auth_key) {
+            if !parsed.auth_key.is_empty() {
+                auth_key = parsed.auth_key;
+            }
+            if login_server.is_empty() && !parsed.login_server.is_empty() {
+                login_server = parsed.login_server.trim_end_matches('/').to_string();
+            }
+            if hostname.is_empty() && !parsed.hostname.is_empty() {
+                hostname = parsed.hostname;
+            }
+        }
+        if auth_key.contains("://") {
+            return Err(TailscaleError::InvalidInput(
+                "auth key must be a raw key, not an invite URL".into(),
+            ));
+        }
+    }
+
+    let login_server = login_server.as_str();
     if !login_server.is_empty() {
         let parsed = Url::parse(login_server)
             .map_err(|_| TailscaleError::InvalidInput("loginServer must be a valid URL".into()))?;
@@ -271,7 +294,7 @@ pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError
         }
     }
 
-    let hostname = opts.hostname.trim();
+    let hostname = hostname.as_str();
     if !hostname.is_empty() && !is_valid_hostname(hostname) {
         return Err(TailscaleError::InvalidInput(
             "hostname must be a single DNS label".into(),
@@ -289,7 +312,7 @@ pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError
     if !login_server.is_empty() {
         args.push(format!("--login-server={login_server}"));
     }
-    let auth_key = opts.auth_key.trim();
+    let auth_key = auth_key.as_str();
     if !auth_key.is_empty() {
         args.push(format!("--auth-key={auth_key}"));
     }
@@ -316,6 +339,102 @@ pub fn redact_args(args: &[String]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Redacts Headscale auth keys and URL query credentials from CLI error text.
+pub fn redact_sensitive_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while !rest.is_empty() {
+        let next_hskey = rest.find("hskey-auth-");
+        let next_key_param = find_key_query_param(rest);
+        let next = match (next_hskey, next_key_param) {
+            (Some(a), Some((b, len))) => {
+                if a <= b {
+                    Some((a, 0, true))
+                } else {
+                    Some((b, len, false))
+                }
+            }
+            (Some(a), None) => Some((a, 0, true)),
+            (None, Some((b, len))) => Some((b, len, false)),
+            (None, None) => None,
+        };
+
+        let Some((idx, prefix_len, is_hskey)) = next else {
+            out.push_str(rest);
+            break;
+        };
+
+        if is_hskey {
+            out.push_str(&rest[..idx]);
+            out.push_str("hskey-auth-***");
+            let after = &rest[idx + "hskey-auth-".len()..];
+            let skip = after
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                .count();
+            rest = &after[skip..];
+        } else {
+            out.push_str(&rest[..idx + prefix_len]);
+            out.push_str("***");
+            let after = &rest[idx + prefix_len..];
+            let skip = after
+                .bytes()
+                .take_while(|b| {
+                    !b.is_ascii_whitespace()
+                        && !matches!(b, b'&' | b'\\' | b'"' | b'\'' | b')' | b'>')
+                })
+                .count();
+            rest = &after[skip..];
+        }
+    }
+
+    out
+}
+
+fn find_key_query_param(s: &str) -> Option<(usize, usize)> {
+    const PATTERNS: &[&str] = &[
+        "?key=",
+        "&key=",
+        "?auth_key=",
+        "&auth_key=",
+        "?authkey=",
+        "&authkey=",
+    ];
+    let lower = s.to_ascii_lowercase();
+    PATTERNS
+        .iter()
+        .filter_map(|p| lower.find(p).map(|i| (i, p.len())))
+        .min_by_key(|(i, _)| *i)
+}
+
+/// Builds a one-shot retry argument list when `tailscale up` refuses because
+/// existing non-default flags (such as `--exit-node-allow-lan-access`) were omitted.
+pub fn non_default_flags_retry_args(base_args: &[String], stderr: &str) -> Option<Vec<String>> {
+    if !stderr
+        .contains("changing settings via 'tailscale up' requires mentioning all non-default flags")
+    {
+        return None;
+    }
+
+    let mut retry = base_args.to_vec();
+    if stderr.contains("--exit-node-allow-lan-access")
+        && !retry.iter().any(|a| {
+            a == "--exit-node-allow-lan-access" || a.starts_with("--exit-node-allow-lan-access=")
+        })
+    {
+        retry.push("--exit-node-allow-lan-access=true".to_string());
+        return Some(retry);
+    }
+
+    if !retry.iter().any(|a| a == "--reset") {
+        retry.push("--reset".to_string());
+        return Some(retry);
+    }
+
+    None
 }
 
 pub fn build_serve_args(port: u16) -> Result<Vec<String>, TailscaleError> {
@@ -723,6 +842,60 @@ mod tests {
         let redacted = redact_args(&args);
         assert!(redacted.iter().any(|a| a == "--auth-key=***"));
         assert!(!redacted.iter().any(|a| a.contains("secret")));
+    }
+
+    #[test]
+    fn build_up_args_unwraps_invite_url_and_rejects_url_without_key() {
+        let args = build_up_args(&EnrollOptions {
+            login_server: String::new(),
+            auth_key: "https://hs.201807.xyz?hostname=e490&key=hskey-auth-abc123".into(),
+            hostname: String::new(),
+            exit_node: String::new(),
+            advertise_exit_node: false,
+        })
+        .unwrap();
+        assert!(args.iter().any(|a| a == "--login-server=https://hs.201807.xyz"));
+        assert!(args.iter().any(|a| a == "--auth-key=hskey-auth-abc123"));
+        assert!(args.iter().any(|a| a == "--hostname=e490"));
+
+        let err = build_up_args(&EnrollOptions {
+            login_server: "https://hs.201807.xyz".into(),
+            auth_key: "https://hs.201807.xyz/no-key".into(),
+            hostname: String::new(),
+            exit_node: String::new(),
+            advertise_exit_node: false,
+        });
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn redacts_auth_keys_and_query_params_in_stderr() {
+        let raw = "tailscale up --auth-key=https://hs.201807.xyz\\?hostname=e490\\&key=hskey-auth-be325331ce5c-secret --exit-node-allow-lan-access";
+        let redacted = redact_sensitive_text(raw);
+        assert!(!redacted.contains("be325331ce5c-secret"));
+        assert!(redacted.contains("&key=***"));
+
+        let raw_hskey = "invalid key hskey-auth-be325331ce5c-secret rejected";
+        let redacted_hskey = redact_sensitive_text(raw_hskey);
+        assert!(!redacted_hskey.contains("be325331ce5c-secret"));
+        assert!(redacted_hskey.contains("hskey-auth-***"));
+
+        let raw_plain = "failed with ?key=supersecret&foo=bar";
+        let redacted_plain = redact_sensitive_text(raw_plain);
+        assert!(!redacted_plain.contains("supersecret"));
+        assert!(redacted_plain.contains("?key=***&foo=bar"));
+    }
+
+    #[test]
+    fn builds_retry_args_for_non_default_flags_error() {
+        let base = vec!["up".to_string(), "--accept-dns=true".to_string()];
+        let err = "Error: changing settings via 'tailscale up' requires mentioning all non-default flags. To proceed, either re-run your command with --reset or use: tailscale up --exit-node-allow-lan-access";
+        let retry = non_default_flags_retry_args(&base, err).unwrap();
+        assert!(retry.iter().any(|a| a == "--exit-node-allow-lan-access=true"));
+        assert!(non_default_flags_retry_args(&retry, err)
+            .unwrap()
+            .iter()
+            .any(|a| a == "--reset"));
     }
 
     #[test]

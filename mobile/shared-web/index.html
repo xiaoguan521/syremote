@@ -582,6 +582,27 @@
     </div>
   </dialog>
 
+  <!-- Force Password Change Sheet -->
+  <dialog id="mobile-force-password-dialog" class="sheet-dialog" aria-labelledby="mobile-force-password-title">
+    <div class="sheet-header">
+      <h2 id="mobile-force-password-title">请设置新密码</h2>
+    </div>
+    <p class="muted small">当前账号密码已被管理员重置，首次登录必须设置新密码后才能继续使用。</p>
+    <div class="form-stack">
+      <label class="field-label" for="mobile-force-current-password">当前临时密码</label>
+      <input id="mobile-force-current-password" type="password" class="input" autocomplete="current-password" placeholder="输入收到的临时密码">
+      <label class="field-label" for="mobile-force-new-password">新密码</label>
+      <input id="mobile-force-new-password" type="password" class="input" autocomplete="new-password" placeholder="至少 6 位">
+      <label class="field-label" for="mobile-force-confirm-password">确认新密码</label>
+      <input id="mobile-force-confirm-password" type="password" class="input" autocomplete="new-password" placeholder="再次输入新密码">
+      <div id="mobile-force-password-error" class="inline-error" hidden></div>
+    </div>
+    <div class="btn-pair">
+      <button type="button" id="mobile-force-password-logout" class="btn btn-secondary">退出登录</button>
+      <button type="button" id="mobile-force-password-submit" class="btn btn-primary">确认修改</button>
+    </div>
+  </dialog>
+
   <!-- Confirm Sheet -->
   <dialog id="confirm-dialog" class="sheet-dialog" aria-labelledby="confirm-title">
     <div class="sheet-header">

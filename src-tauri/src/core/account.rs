@@ -16,6 +16,8 @@ pub struct AccountSession {
     #[serde(default)]
     pub is_admin: bool,
     #[serde(default)]
+    pub must_change_password: bool,
+    #[serde(default)]
     pub headscale_user_id: u64,
 }
 
@@ -34,6 +36,7 @@ pub struct PublicAccountSession {
     pub display_name: String,
     pub plan: String,
     pub is_admin: bool,
+    pub must_change_password: bool,
     pub headscale_user_id: u64,
     pub devices_count: usize,
 }
@@ -55,6 +58,7 @@ impl From<&AccountSession> for PublicAccountSession {
                 s.plan.clone()
             },
             is_admin: s.is_admin,
+            must_change_password: s.must_change_password,
             headscale_user_id: s.headscale_user_id,
             devices_count: 0,
         }
@@ -85,6 +89,8 @@ pub struct AccountInfo {
     pub plan: String,
     #[serde(default)]
     pub is_admin: bool,
+    #[serde(default)]
+    pub must_change_password: bool,
     #[serde(default)]
     pub devices_count: usize,
 }
@@ -398,6 +404,26 @@ pub async fn login(
     parse_response(resp).await
 }
 
+pub async fn change_password(
+    client: &reqwest::Client,
+    session: &AccountSession,
+    current_password: &str,
+    new_password: &str,
+) -> Result<AuthResponse, String> {
+    let base = normalize_server_url(&session.server_url)?;
+    let resp = client
+        .post(format!("{base}/syremote/api/auth/change-password"))
+        .bearer_auth(&session.token)
+        .json(&serde_json::json!({
+            "currentPassword": current_password,
+            "newPassword": new_password,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("修改密码请求失败: {e}"))?;
+    parse_response(resp).await
+}
+
 #[derive(Deserialize)]
 struct MeEnvelope {
     account: AccountInfo,
@@ -634,6 +660,7 @@ mod tests {
             display_name: "Alice".into(),
             plan: "pro".into(),
             is_admin: false,
+            must_change_password: false,
             headscale_user_id: 7,
         };
         save_session(&file, &sess).unwrap();
