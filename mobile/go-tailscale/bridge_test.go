@@ -33,16 +33,17 @@ func TestRelayQuotaDirectFreeAndRelayExpires(t *testing.T) {
 	dir := t.TempDir()
 	tracker := newRelayQuotaTracker(filepath.Join(dir, "quota.json"), 1000)
 
+	direct, relay := true, false
 	// Baseline snapshot
 	tracker.Record("node-1", []NodeInfoDTO{
-		{ID: "p1", IsDirect: true, RxBytes: 100, TxBytes: 100},
-		{ID: "p2", IsDirect: false, RxBytes: 50, TxBytes: 50},
+		{ID: "p1", IsDirect: &direct, RxBytes: 100, TxBytes: 100},
+		{ID: "p2", IsDirect: &relay, RxBytes: 50, TxBytes: 50},
 	})
 
 	// Huge direct traffic must stay free
 	snap := tracker.Record("node-1", []NodeInfoDTO{
-		{ID: "p1", IsDirect: true, RxBytes: 5000, TxBytes: 5000},
-		{ID: "p2", IsDirect: false, RxBytes: 300, TxBytes: 300},
+		{ID: "p1", IsDirect: &direct, RxBytes: 5000, TxBytes: 5000},
+		{ID: "p2", IsDirect: &relay, RxBytes: 300, TxBytes: 300},
 	})
 	if snap.RelayBytesUsed != 500 || snap.DirectBytesUsed != 9800 || snap.Expired {
 		t.Fatalf("unexpected mid snapshot: %+v", snap)
@@ -50,7 +51,7 @@ func TestRelayQuotaDirectFreeAndRelayExpires(t *testing.T) {
 
 	// Exceed relay limit
 	snap = tracker.Record("node-1", []NodeInfoDTO{
-		{ID: "p2", IsDirect: false, RxBytes: 600, TxBytes: 600},
+		{ID: "p2", IsDirect: &relay, RxBytes: 600, TxBytes: 600},
 	})
 	if !snap.Expired || snap.RemainingBytes != 0 {
 		t.Fatalf("expected expired snapshot, got: %+v", snap)
@@ -129,3 +130,25 @@ func TestValidateViewerURL(t *testing.T) {
 	}
 }
 
+func TestQuotaUnknownAndServerManaged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quota.json")
+	q := newRelayQuotaTracker(path, 100)
+	q.Record("me", []NodeInfoDTO{{ID: "p"}})
+	if q.Record("me", []NodeInfoDTO{{ID: "p", RxBytes: 300}}).RelayBytesUsed != 0 {
+		t.Fatal("unknown charged as relay")
+	}
+	q.setAuthority("me", "server", &ServerQuota{UsedBytes: 500, LimitBytes: 500, Blocked: true, Metered: true})
+	if s := q.Snapshot(); s.Expired || s.LimitBytes != 500 {
+		t.Fatal(s)
+	}
+	q = newRelayQuotaTracker(path, 100)
+	relay := false
+	q.Record("me", []NodeInfoDTO{{ID: "p", IsDirect: &relay}})
+	if s := q.Record("me", []NodeInfoDTO{{ID: "p", IsDirect: &relay, RxBytes: 900}}); s.Expired || !s.ServerManaged || s.RelayBytesUsed != 0 {
+		t.Fatal(s)
+	}
+	q.setAuthority("me", "server", &ServerQuota{Metered: false, LimitBytes: 500})
+	if q.Snapshot().ServerStatus.Metered {
+		t.Fatal("exemption not applied")
+	}
+}

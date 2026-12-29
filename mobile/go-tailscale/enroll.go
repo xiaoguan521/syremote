@@ -102,12 +102,14 @@ func firstNonEmpty(vals ...string) string {
 
 // RelayQuotaSnapshot matches the desktop frontend JSON contract.
 type RelayQuotaSnapshot struct {
-	RelayBytesUsed  int64 `json:"relayBytesUsed"`
-	DirectBytesUsed int64 `json:"directBytesUsed"`
-	LimitBytes      int64 `json:"limitBytes"`
-	RemainingBytes  int64 `json:"remainingBytes"`
-	Percent         int   `json:"percent"`
-	Expired         bool  `json:"expired"`
+	ServerManaged   bool         `json:"serverManaged"`
+	ServerStatus    *ServerQuota `json:"serverStatus,omitempty"`
+	RelayBytesUsed  int64        `json:"relayBytesUsed"`
+	DirectBytesUsed int64        `json:"directBytesUsed"`
+	LimitBytes      int64        `json:"limitBytes"`
+	RemainingBytes  int64        `json:"remainingBytes"`
+	Percent         int          `json:"percent"`
+	Expired         bool         `json:"expired"`
 }
 
 type peerCounter struct {
@@ -115,7 +117,17 @@ type peerCounter struct {
 	Tx int64 `json:"tx"`
 }
 
+type ServerQuota struct {
+	UsedBytes  int64  `json:"usedBytes"`
+	LimitBytes int64  `json:"limitBytes"`
+	Metered    bool   `json:"metered"`
+	Blocked    bool   `json:"blocked"`
+	Generation int64  `json:"generation"`
+	Action     string `json:"action"`
+}
+
 type quotaStateFile struct {
+	ServerManaged   bool                   `json:"serverManaged"`
 	NodeID          string                 `json:"nodeId"`
 	RelayBytesUsed  int64                  `json:"relayBytesUsed"`
 	DirectBytesUsed int64                  `json:"directBytesUsed"`
@@ -123,6 +135,7 @@ type quotaStateFile struct {
 }
 
 type relayQuotaTracker struct {
+	report     *ServerQuota
 	mu         sync.Mutex
 	filePath   string
 	limitBytes int64
@@ -173,11 +186,27 @@ func (t *relayQuotaTracker) saveLocked() {
 	_ = os.WriteFile(t.filePath, data, 0o600)
 }
 
+func (t *relayQuotaTracker) setAuthority(nodeID, source string, report *ServerQuota) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if nodeID == "" || t.state.NodeID != nodeID || (source != "local" && source != "server") {
+		return
+	}
+	managed := source == "server"
+	if managed != t.state.ServerManaged {
+		t.state.ServerManaged = managed
+		t.state.LastPeerTotals = make(map[string]peerCounter)
+		t.saveLocked()
+	}
+	t.report = report
+}
+
 func (t *relayQuotaTracker) Record(nodeID string, peers []NodeInfoDTO) RelayQuotaSnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	if nodeID != "" && t.state.NodeID != nodeID {
+		t.report = nil
 		t.state = quotaStateFile{
 			NodeID:         nodeID,
 			LastPeerTotals: make(map[string]peerCounter),
@@ -204,9 +233,9 @@ func (t *relayQuotaTracker) Record(nodeID string, peers []NodeInfoDTO) RelayQuot
 		delta := deltaRx + deltaTx
 		if delta > 0 {
 			changed = true
-			if p.IsDirect {
+			if p.IsDirect != nil && *p.IsDirect {
 				t.state.DirectBytesUsed += delta
-			} else {
+			} else if p.IsDirect != nil && !t.state.ServerManaged {
 				t.state.RelayBytesUsed += delta
 			}
 		}
@@ -225,24 +254,32 @@ func (t *relayQuotaTracker) Snapshot() RelayQuotaSnapshot {
 }
 
 func (t *relayQuotaTracker) snapshotLocked() RelayQuotaSnapshot {
-	rem := t.limitBytes - t.state.RelayBytesUsed
+	used, limit := t.state.RelayBytesUsed, t.limitBytes
+	if t.state.ServerManaged {
+		used, limit = 0, 0
+		if t.report != nil {
+			used, limit = t.report.UsedBytes, t.report.LimitBytes
+		}
+	}
+	rem := limit - used
 	if rem < 0 {
 		rem = 0
 	}
 	pct := 0
-	if t.limitBytes > 0 {
-		pct = int((t.state.RelayBytesUsed * 100) / t.limitBytes)
+	if limit > 0 {
+		pct = int((used * 100) / limit)
 		if pct > 100 {
 			pct = 100
 		}
 	}
 	return RelayQuotaSnapshot{
-		RelayBytesUsed:  t.state.RelayBytesUsed,
+		ServerManaged: t.state.ServerManaged, ServerStatus: t.report,
+		RelayBytesUsed:  used,
 		DirectBytesUsed: t.state.DirectBytesUsed,
-		LimitBytes:      t.limitBytes,
+		LimitBytes:      limit,
 		RemainingBytes:  rem,
 		Percent:         pct,
-		Expired:         t.state.RelayBytesUsed >= t.limitBytes,
+		Expired:         !t.state.ServerManaged && used >= limit,
 	}
 }
 

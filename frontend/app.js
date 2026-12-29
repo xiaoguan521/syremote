@@ -56,10 +56,12 @@ const state = {
   serveHint: '',
   contextEpoch: 1,
   assistSelfSeq: 0,
+  pendingAssistWrite: null,
 };
 
 function bumpDesktopContextEpoch() {
   state.contextEpoch += 1;
+  state.pendingAssistWrite = null;
   state.assistSelfSeq += 1;
   state.accountSessionSeq = (state.accountSessionSeq || 0) + 1;
   state.accountDevicesSeq = (state.accountDevicesSeq || 0) + 1;
@@ -412,13 +414,38 @@ function findOwnedAccountDevice(device) {
   const numId = Number(device.id);
   if (!Number.isFinite(numId) || numId <= 0) return null;
   // C05/D03: Match strictly by numeric node ID + publicKey/nodeKey. Never infer ownership by DNS or incomplete key.
-  const ad = state.accountDevices.find((item) => Number(item.id) === numId);
+  const row = state.accountDevices.find((item) => Number(item.id) === numId);
+  const ad = row?.pendingRemoval ? { ...row, ...row.pendingRemoval } : row;
+  if (device.epoch != null && Boolean(ad?.pendingRemoval) !== device.removing) return null;
   if (!ad) return null;
   const localKey = String(device.publicKey || device.nodeKey || '').trim().toLowerCase();
   const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
-  if (accKey && !localKey) return null;
-  if (localKey && accKey && localKey !== accKey) return null;
+  if (!localKey || localKey !== accKey || !ad.deviceId || !(ad.bindingGeneration > 0)) return null;
+  if (device.binding && (device.binding.deviceId !== ad.deviceId ||
+      device.binding.bindingGeneration !== ad.bindingGeneration)) return null;
   return ad;
+}
+
+function detailSnapshot(device) {
+  const ad = findOwnedAccountDevice(device);
+  const binding = ad && Object.freeze({
+    nodeKey: ad.nodeKey || ad.publicKey,
+    deviceId: ad.deviceId,
+    bindingGeneration: ad.bindingGeneration,
+  });
+  return Object.freeze({ ...device, binding, removing: Boolean(ad?.pendingRemoval), epoch: state.contextEpoch,
+    server: state.account?.serverUrl, username: state.account?.username });
+}
+
+function currentDetail(device) {
+  return device && device.epoch === state.contextEpoch &&
+    device.server === state.account?.serverUrl && device.username === state.account?.username;
+}
+
+function managementTarget(device) {
+  if (!state.account?.loggedIn || !currentDetail(device) || !device.binding) return null;
+  const owned = findOwnedAccountDevice(device);
+  return owned && { nodeId: owned.id, binding: device.binding };
 }
 
 // --- Navigation & Views ---
@@ -505,7 +532,8 @@ async function connectToDevice(device) {
   const expectedEpoch = state.contextEpoch;
   const expectedPubKey = String(device.publicKey || device.nodeKey || latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
   const initPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
-  if (expectedPubKey && initPubKey && initPubKey !== expectedPubKey) {
+  if (device.removing || (expectedPubKey && initPubKey !== expectedPubKey) ||
+      (device.epoch != null && !currentDetail(device)) || (device.binding && !findOwnedAccountDevice(device))) {
     showToast('目标设备身份已变化，请重新选择');
     return;
   }
@@ -532,7 +560,7 @@ async function connectToDevice(device) {
         return;
       }
       const latestPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
-      if (expectedPubKey && latestPubKey !== expectedPubKey) {
+      if ((expectedPubKey && latestPubKey !== expectedPubKey) || (device.binding && !managementTarget(device))) {
         showToast('目标设备身份已变化，已取消连接');
         return;
       }
@@ -760,6 +788,7 @@ function renderDevicesList(force = false) {
 
 // --- Device Detail Modal ---
 function openDeviceDetail(device) {
+  device = detailSnapshot(device);
   state.detailDevice = device;
   const dialog = $('device-detail-dialog');
   const reachable = isDeviceControllable(device);
@@ -803,7 +832,8 @@ function openDeviceDetail(device) {
   $('detail-connect-btn').classList.toggle('hidden', !reachable);
   const owned = findOwnedAccountDevice(device);
   const canManage = Boolean(state.account && state.account.loggedIn && owned);
-  $('detail-rename-btn').classList.toggle('hidden', !canManage);
+  $('detail-rename-btn').classList.toggle('hidden', !canManage || device.removing);
+  $('detail-delete-btn').textContent = device.removing ? '重试移除' : '移除设备';
   $('detail-delete-btn').classList.toggle('hidden', !canManage);
 
   const exitBtn = $('detail-exit-btn');
@@ -889,6 +919,11 @@ async function requestToggleHost(wantEnable, triggerEl = null) {
 // --- Quota & Exit Node ---
 function renderQuota(quota) {
   if (!quota || typeof quota !== 'object') return;
+  const server = quota.serverManaged;
+  const reported = quota.serverStatus;
+  const exempt = server && reported && !reported.metered;
+  const unavailable = server && !reported;
+  const blocked = server && reported?.metered && reported.blocked;
   const usedStr = formatBytes(quota.relayBytesUsed);
   const limitStr = formatBytes(quota.limitBytes);
   const directStr = formatBytes(quota.directBytesUsed);
@@ -899,7 +934,8 @@ function renderQuota(quota) {
   if (quota.expired) {
     $('quota-expired-msg').textContent = `本机中转额度已用完（${limitStr}）。`;
   }
-  $('quota-used-label').textContent = `${usedStr} / ${limitStr}`;
+  $('quota-used-label').textContent = unavailable ? '服务端用量待同步' : exempt ? '服务端豁免' :
+    `${usedStr} / ${limitStr} · ${server ? '服务端' : '本机估算'}`;
   $('quota-percent-label').textContent = `${pct}%`;
   $('quota-direct-label').textContent = directStr;
   $('quota-progress-track').setAttribute('aria-valuenow', String(Math.round(pct)));
@@ -908,8 +944,14 @@ function renderQuota(quota) {
   fill.className = `quota-fill${sev}`;
 
   const badge = $('quota-status-badge');
-  if (quota.expired) {
-    badge.textContent = '已用完';
+  if (unavailable || exempt) {
+    badge.textContent = unavailable ? '待同步' : '不计量';
+    badge.className = 'pill-badge';
+    fill.style.width = '0%';
+    $('quota-percent-label').textContent = '—';
+    $('quota-progress-track').removeAttribute('aria-valuenow');
+  } else if (quota.expired || blocked) {
+    badge.textContent = blocked ? '中转受限' : '已用完';
     badge.className = 'pill-badge badge-danger';
   } else if (pct >= 90) {
     badge.textContent = '即将耗尽';
@@ -1053,6 +1095,24 @@ function renderAccountUI() {
   renderAssistView();
 }
 
+async function refreshAccountDevices() {
+  const epoch = state.contextEpoch;
+  const seq = state.accountDevicesSeq = (state.accountDevicesSeq || 0) + 1;
+  try {
+    const devices = await invoke('account_list_devices');
+    if (epoch !== state.contextEpoch || seq !== state.accountDevicesSeq || !state.account?.loggedIn) return;
+    if (Array.isArray(devices)) {
+      state.accountDevices = devices;
+      state.account.devicesCount = devices.length;
+      renderAccountUI();
+    }
+  } catch (error) {
+    if (epoch !== state.contextEpoch || seq !== state.accountDevicesSeq) return;
+    state.accountDevices = [];
+    console.warn('设备目录暂不可用', error);
+  }
+}
+
 async function loadAccountSession(refreshRemote = false) {
   state.accountSessionSeq = (state.accountSessionSeq || 0);
   state.accountDevicesSeq = (state.accountDevicesSeq || 0);
@@ -1065,17 +1125,7 @@ async function loadAccountSession(refreshRemote = false) {
     state.account = sess || { loggedIn: false };
     renderAccountUI();
     if (state.account.loggedIn) {
-      const devSeq = (state.accountDevicesSeq += 1);
-      invoke('account_list_devices')
-        .then((devs) => {
-          if (epoch !== state.contextEpoch || devSeq !== state.accountDevicesSeq || !state.account.loggedIn) return;
-          if (Array.isArray(devs)) {
-            state.accountDevices = devs;
-            state.account.devicesCount = devs.length;
-            renderAccountUI();
-          }
-        })
-        .catch(() => {});
+      refreshAccountDevices();
       loadAssistSelf(true);
     } else {
       state.accountDevices = [];
@@ -1270,18 +1320,38 @@ function renderAssistView() {
 
 async function updateAssistConfigWithGuard(payload) {
   const epoch = state.contextEpoch;
-  const seq = (state.assistSelfSeq += 1);
-  const res = await invoke('assist_update_config', payload);
-  // D01: Never write assistSelf or emit UI success from a stale/post-logout write response.
-  if (epoch !== state.contextEpoch || seq !== state.assistSelfSeq || !state.account || !state.account.loggedIn) {
-    return { stale: true, res: null };
+  const seq = ++state.assistSelfSeq;
+  const current = () => epoch === state.contextEpoch && seq === state.assistSelfSeq && state.account?.loggedIn;
+  const stale = { stale: true, res: null };
+  const previous = state.pendingAssistWrite;
+  const run = async () => {
+    if (previous) await previous.catch(() => {});
+    if (!current()) return stale;
+    try {
+      const res = await invoke('assist_update_config', payload);
+      if (!current()) return stale;
+      state.assistSelf = res;
+      return { stale: false, res };
+    } catch (err) {
+      if (!current()) return stale;
+      // A transport error can follow an already-committed server change.
+      setTimeout(() => { if (current()) loadAssistSelf(true); }, 0);
+      throw err;
+    }
+  };
+  const write = run();
+  state.pendingAssistWrite = write;
+  try {
+    return await write;
+  } finally {
+    if (state.pendingAssistWrite === write) state.pendingAssistWrite = null;
   }
-  state.assistSelf = res;
-  return { stale: false, res };
 }
 
 async function loadAssistSelf(silent = false) {
-  if (!state.account || !state.account.loggedIn) return;
+  // A successful write already returns a complete snapshot. A background
+  // read must not supersede it, even if that read fails.
+  if (!state.account?.loggedIn || state.pendingAssistWrite) return;
   const epoch = state.contextEpoch;
   const seq = (state.assistSelfSeq += 1);
   try {
@@ -1378,7 +1448,7 @@ function openCustomCodeDialog() {
 
 function openRenameDeviceDialog(device) {
   const owned = findOwnedAccountDevice(device);
-  if (!owned) {
+  if (!owned || device.removing) {
     showToast('仅支持重命名当前账号下的设备');
     return;
   }
@@ -1386,7 +1456,7 @@ function openRenameDeviceDialog(device) {
   inp.value = owned.givenName || device.hostName || '';
   $('rename-device-error').hidden = true;
   const dlg = $('rename-device-dialog');
-  dlg.dataset.nodeId = String(owned.id);
+  state.renameDevice = device;
   if (!dlg.open) dlg.showModal();
   inp.focus();
   inp.select();
@@ -1628,31 +1698,31 @@ function setupEvents() {
   $('btn-account-logout').addEventListener('click', async () => {
     const ok = await confirmAction('退出账号？', '退出后将清除本机登录状态并退出当前分组网络。', '退出账号', '取消', true);
     if (!ok) return;
-    let localCleared = false;
-    let cleanupErr = null;
+    let result;
     try {
-      await invoke('account_logout', { disconnectNetwork: true });
-      localCleared = true;
+      result = await invoke('account_logout', { disconnectNetwork: true });
+      if (!result?.localCleared) throw new Error('未能确认退出状态');
     } catch (err) {
-      cleanupErr = stripErrorPrefix(err);
-      // Only treat as logged out when backend explicitly confirmed local session was cleared.
-      if (cleanupErr.includes('已退出账号')) {
-        localCleared = true;
-      }
-    }
-    if (localCleared) {
+      showToast(`退出状态待确认: ${stripErrorPrefix(err)}`, 4500);
+      // Keep the old identity out of write actions until a fresh IPC read succeeds.
       bumpDesktopContextEpoch();
-      state.account = { loggedIn: false };
       state.accountDevices = [];
       state.assistSelf = null;
+      state.account = { loggedIn: false };
       renderAccountUI();
-      showSettingsSub(null);
-      await refresh(true);
-      showToast(cleanupErr || '已退出账号', cleanupErr ? 5000 : 2800);
-    } else {
-      showToast(`退出失败: ${cleanupErr || '请重试'}`, 4500);
       await loadAccountSession(false);
+      return;
     }
+    const issues = [...(result.cleanupErrors || [])];
+    if (result.diskError) issues.unshift(`${result.diskError}，重启后可能仍会登录`);
+    bumpDesktopContextEpoch();
+    state.account = { loggedIn: false };
+    state.accountDevices = [];
+    state.assistSelf = null;
+    renderAccountUI();
+    showSettingsSub(null);
+    await refresh(true);
+    showToast(issues.length ? `当前会话已结束。${issues.join('；')}` : '已退出账号', issues.length ? 8000 : 2800);
   });
 
   // Assist controls
@@ -1810,14 +1880,40 @@ function setupEvents() {
     errEl.hidden = true;
     btn.disabled = true;
     btn.textContent = '连接中...';
+    const epoch = state.contextEpoch;
     try {
       const res = await invoke('assist_connect', { partnerId: state.assistTargetPartnerId, code });
-      if (res && res.config) state.config = res.config;
+      if (epoch !== state.contextEpoch) return;
+      if (res.config) state.config = res.config;
       codeDlg.close();
+      const title = res.target.givenName || res.target.name || '远程协助';
+      if (res.activeSessions !== 0) {
+        const busy = res.activeSessions > 0;
+        const ok = await confirmAction(busy ? '这台电脑有人在用' : '无法确认占用状态',
+          `连接 ${title} 可能与其他人共享画面和键鼠操作。取消后仍可在协助列表结束授权。`,
+          '继续连接', '取消', false);
+        if (epoch !== state.contextEpoch) return;
+        if (!ok) {
+          await loadAssistSelf(true);
+          return;
+        }
+      }
+      const self = await invoke('assist_get_self');
+      if (epoch !== state.contextEpoch) return;
+      if (!self.activeGrants?.some(g => g.id === res.grantId && g.targetNodeId === res.target.nodeId &&
+          g.helperNodeId === self.nodeId && Date.parse(g.expiresAt) > Date.now())) {
+        showToast('协助授权已失效，请重新连接');
+        await loadAssistSelf(true);
+        return;
+      }
+      await invoke('open_device', { rawUrl: res.url, title: `协助 · ${title}` });
+      if (epoch !== state.contextEpoch) return;
       showToast('已打开协助窗口，正在等待远控画面连接');
       await loadAssistSelf(true);
       await refresh(true);
     } catch (err) {
+      if (epoch !== state.contextEpoch) return;
+      if (!codeDlg.open) showToast(stripErrorPrefix(err) || '打开协助失败');
       errEl.textContent = stripErrorPrefix(err) || '验证码错误，请重试';
       errEl.hidden = false;
       inp.select();
@@ -1896,45 +1992,22 @@ function setupEvents() {
   });
   $('detail-delete-btn').addEventListener('click', async () => {
     const dev = state.detailDevice;
-    const owned = findOwnedAccountDevice(dev);
-    if (!owned) return;
-    const snapEpoch = state.contextEpoch;
-    const snapKey = String(owned.nodeKey || owned.publicKey || dev.publicKey || dev.nodeKey || '').trim().toLowerCase();
-    const snapDeviceId = String(owned.deviceId || '').trim();
-    const snapGen = Number(owned.bindingGeneration) || 0;
+    const owned = managementTarget(dev);
+    if (!owned) return showToast('设备状态已变化，请刷新后重试');
     detailDlg.close();
     const ok = await confirmAction(
-      `移除设备「${dev.hostName || owned.givenName}」？`,
+      `移除设备「${dev.hostName || "未命名设备"}」？`,
       '移除后该设备将从当前账号解绑，并断开关联的协助通道。',
       '移除设备',
       '取消',
       true,
     );
     if (!ok) return;
-    if (snapEpoch !== state.contextEpoch) {
-      showToast('账号上下文已变化，已取消移除');
-      return;
-    }
-    const latestOwned = findOwnedAccountDevice(dev);
-    if (!latestOwned) {
-      showToast('设备状态已变化，请刷新后重试');
-      return;
-    }
-    const latestKey = String(latestOwned.nodeKey || latestOwned.publicKey || '').trim().toLowerCase();
-    if (snapKey && latestKey !== snapKey) {
-      showToast('设备身份已变化，已取消移除');
-      return;
-    }
-    if (snapDeviceId && String(latestOwned.deviceId || '').trim() !== snapDeviceId) {
-      showToast('设备绑定已变化，已取消移除');
-      return;
-    }
-    if (snapGen > 0 && (Number(latestOwned.bindingGeneration) || 0) !== snapGen) {
-      showToast('设备绑定代次已变化，已取消移除');
-      return;
-    }
+    const target = managementTarget(dev);
+    if (!target) return showToast('设备状态已变化，请刷新后重试');
     try {
-      await invoke('account_delete_device', { nodeId: latestOwned.id });
+      await invoke('account_delete_device', target);
+      if (!currentDetail(dev)) return;
       showToast('已移除设备');
       await loadAccountSession(true);
       await refresh(true);
@@ -1962,16 +2035,23 @@ function setupEvents() {
   $('rename-device-close-btn').addEventListener('click', () => renameDlg.close());
   $('rename-device-cancel-btn').addEventListener('click', () => renameDlg.close());
   $('rename-device-save-btn').addEventListener('click', async () => {
-    const nodeId = Number(renameDlg.dataset.nodeId || 0);
+    const dev = state.renameDevice;
+    const target = managementTarget(dev);
     const name = $('input-rename-device').value.trim();
     const errEl = $('rename-device-error');
-    if (!nodeId || !name) {
+    if (!target) {
+      errEl.textContent = "设备状态已变化，请刷新后重试";
+      errEl.hidden = false;
+      return;
+    }
+    if (!name) {
       errEl.textContent = '请输入有效名称';
       errEl.hidden = false;
       return;
     }
     try {
-      await invoke('account_rename_device', { nodeId, name });
+      await invoke('account_rename_device', { ...target, name });
+      if (!currentDetail(dev)) return;
       renameDlg.close();
       showToast(`已重命名为 ${name}`);
       await loadAccountSession(true);
@@ -2121,8 +2201,11 @@ function setupEvents() {
 
 function startPolling() {
   if (state.timer) clearInterval(state.timer);
+  let visibleTicks = 0;
   state.timer = setInterval(() => {
-    if (!document.hidden) refresh(false);
+    if (document.hidden) return;
+    refresh(false);
+    if (state.account?.loggedIn && ++visibleTicks % 6 === 0) refreshAccountDevices();
   }, 5000);
 }
 

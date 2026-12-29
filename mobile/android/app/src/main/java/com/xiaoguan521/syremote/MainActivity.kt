@@ -28,24 +28,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
-    private var pendingAfterVpnPermission: (() -> Unit)? = null
-    @Volatile
-    private var activeEnrollOpId: String = ""
+    private class VpnRequest(val id: String, val enroll: Boolean, val run: () -> Unit)
+    @Volatile private var activeVpn: VpnRequest? = null
+    // Keep the launcher reserved even if its request was cancelled. Its late
+    // result must never be delivered to a new request.
+    private var awaitingPermission = false
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val pollExecutor = Executors.newSingleThreadExecutor()
 
     private val vpnConsentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val action = pendingAfterVpnPermission
-            pendingAfterVpnPermission = null
+            awaitingPermission = false
+            val request = activeVpn ?: return@registerForActivityResult
             if (result.resultCode == Activity.RESULT_OK) {
-                // C08: Do not start VPN service if the initiating operation was already cancelled.
-                if (action != null) {
-                    startVpnService()
-                    action.invoke()
-                }
+                startAuthorized(request)
             } else {
-                Log.w(TAG, "User declined Android VPN permission")
+                finishVpn(request, "未获得 VPN 权限")
             }
         }
 
@@ -83,19 +81,59 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        activeVpn = null
         bgExecutor.shutdown()
         pollExecutor.shutdown()
         super.onDestroy()
     }
 
-    private fun ensureVpnPermissionAndRun(block: () -> Unit) {
-        val prep = VpnService.prepare(this)
-        if (prep != null) {
-            pendingAfterVpnPermission = block
-            vpnConsentLauncher.launch(prep)
-        } else {
+    private fun requestVpn(id: String, enroll: Boolean, work: () -> Unit) = runOnUiThread {
+        if (isDestroyed) return@runOnUiThread
+        if (awaitingPermission || activeVpn != null) {
+            resolveJsPromise(id, false, "请先完成当前 VPN 操作")
+            return@runOnUiThread
+        }
+        val request = VpnRequest(id, enroll, work)
+        activeVpn = request
+        try {
+            val intent = VpnService.prepare(this)
+            if (intent == null) {
+                startAuthorized(request)
+            } else {
+                awaitingPermission = true
+                vpnConsentLauncher.launch(intent)
+            }
+        } catch (e: Exception) {
+            awaitingPermission = false
+            finishVpn(request, "无法请求 VPN 权限")
+        }
+    }
+
+    private fun finishVpn(request: VpnRequest, error: String? = null) = runOnUiThread {
+        if (activeVpn !== request) return@runOnUiThread
+        activeVpn = null
+        resolveJsPromise(request.id, error == null, error ?: "true")
+    }
+
+    private fun startAuthorized(request: VpnRequest) {
+        if (activeVpn !== request || isDestroyed) return
+        try {
             startVpnService()
-            block()
+            bgExecutor.execute {
+                try {
+                    if (activeVpn !== request) return@execute
+                    check(SyRemoteVpnService.awaitEngineBound(5000L))
+                    if (activeVpn !== request) return@execute
+                    request.run()
+                    if (activeVpn !== request) return@execute
+                    Syremotets.notifyVPNGranted()
+                    finishVpn(request)
+                } catch (e: Exception) {
+                    finishVpn(request, if (request.enroll) "接入网络失败" else "连接失败")
+                }
+            }
+        } catch (e: Exception) {
+            finishVpn(request, "无法启动 VPN 服务")
         }
     }
 
@@ -188,88 +226,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun cancelPendingEnroll() {
-            activeEnrollOpId = ""
-            runOnUiThread {
-                pendingAfterVpnPermission = null
+        fun cancelPendingEnroll() = runOnUiThread {
+            activeVpn?.takeIf { it.enroll }?.let { finishVpn(it, "已取消接入") }
+        }
+
+        @JavascriptInterface
+        fun cancelVpnOp(id: String) = runOnUiThread {
+            activeVpn?.takeIf { it.id == id }?.let { finishVpn(it, "操作已取消") }
+        }
+
+        @JavascriptInterface
+        fun enrollWithOp(id: String, loginServer: String, authKey: String, hostname: String) {
+            requestVpn(id, true) {
+                Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
+                Syremotets.enroll(loginServer, authKey, hostname)
             }
         }
 
         @JavascriptInterface
-        fun enrollWithOp(opId: String, loginServer: String, authKey: String, hostname: String) {
-            val cleanOp = opId.trim()
-            if (cleanOp.isEmpty()) {
-                enroll(loginServer, authKey, hostname)
-                return
-            }
-            activeEnrollOpId = cleanOp
-            runOnUiThread {
-                if (activeEnrollOpId != cleanOp) return@runOnUiThread
-                ensureVpnPermissionAndRun {
-                    if (activeEnrollOpId != cleanOp) return@ensureVpnPermissionAndRun
-                    bgExecutor.execute {
-                        try {
-                            if (activeEnrollOpId != cleanOp) return@execute
-                            SyRemoteVpnService.awaitEngineBound(5000L)
-                            if (activeEnrollOpId != cleanOp) return@execute
-                            Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
-                            Syremotets.enroll(loginServer, authKey, hostname)
-                            Syremotets.notifyVPNGranted()
-                            runOnUiThread {
-                                webView.evaluateJavascript("window.__syremoteRefresh && window.__syremoteRefresh()", null)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "EnrollWithOp failed", e)
-                        }
-                    }
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun enroll(loginServer: String, authKey: String, hostname: String) {
-            runOnUiThread {
-                ensureVpnPermissionAndRun {
-                    bgExecutor.execute {
-                        try {
-                            // Wait for SyRemoteVpnService to bind PlatformCallback before enrolling
-                            SyRemoteVpnService.awaitEngineBound(5000L)
-                            Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
-                            Syremotets.enroll(loginServer, authKey, hostname)
-                            Syremotets.notifyVPNGranted()
-                            runOnUiThread {
-                                webView.evaluateJavascript("window.__syremoteRefresh && window.__syremoteRefresh()", null)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Enroll failed", e)
-                        }
-                    }
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun connect() {
-            runOnUiThread {
-                ensureVpnPermissionAndRun {
-                    bgExecutor.execute {
-                        try {
-                            SyRemoteVpnService.awaitEngineBound(5000L)
-                            Syremotets.connect()
-                            Syremotets.notifyVPNGranted()
-                            runOnUiThread {
-                                webView.evaluateJavascript("window.__syremoteRefresh && window.__syremoteRefresh()", null)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Connect failed", e)
-                        }
-                    }
-                }
-            }
+        fun connectWithOp(id: String) {
+            requestVpn(id, false) { Syremotets.connect() }
         }
 
         @JavascriptInterface
         fun disconnect() {
+            runOnUiThread { activeVpn?.let { finishVpn(it, "已取消连接") } }
             bgExecutor.execute {
                 try {
                     Syremotets.disconnect()

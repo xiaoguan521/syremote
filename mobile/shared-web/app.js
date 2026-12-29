@@ -58,6 +58,7 @@ function callIOS(action, payload = {}) {
 }
 
 function callAndroidAsync(methodName, ...args) {
+  const vpn = methodName === 'enrollWithOp' || methodName === 'connectWithOp';
   return new Promise((resolve, reject) => {
     const id = `and_${nativeSeq++}`;
     nativePending.set(id, { resolve, reject });
@@ -70,9 +71,10 @@ function callAndroidAsync(methodName, ...args) {
     setTimeout(() => {
       if (nativePending.has(id)) {
         nativePending.delete(id);
+        if (vpn) window.SyRemoteAndroid.cancelVpnOp?.(id);
         reject(new Error('Android 原生桥接超时'));
       }
-    }, 18000);
+    }, vpn ? 90000 : 18000);
   });
 }
 
@@ -546,6 +548,21 @@ function showMeSub(sub) {
 
 // --- Device Actions & Rendering ---
 async function connectDevice(device) {
+  const snapshot = device;
+  const epoch = state.contextEpoch;
+  const resolve = () => {
+    if (snapshot.removing || epoch !== state.contextEpoch || (snapshot.epoch != null && snapshot.epoch !== epoch)) return null;
+    if (snapshot.manualSaved || !snapshot.id) return snapshot;
+    const latest = state.devices.find(item => String(item.id) === String(snapshot.id));
+    if (!latest || (snapshot.binding && !findVerifiedOwnedAccountDevice(snapshot))) return null;
+    const key = snapshot.publicKey || snapshot.nodeKey;
+    if (key && key !== (latest.publicKey || latest.nodeKey)) return null;
+    if (snapshot.deviceId && (snapshot.deviceId !== latest.deviceId ||
+        snapshot.bindingGeneration !== latest.bindingGeneration)) return null;
+    return latest;
+  };
+  device = resolve();
+  if (!device) return showToast('设备状态已变化，请刷新后重试');
   if (!isDeviceControllable(device)) {
     showToast(device && device.online ? '暂时连不上这台电脑，请检查对方是否允许远程控制' : '设备当前离线');
     return;
@@ -561,6 +578,8 @@ async function connectDevice(device) {
     );
     if (!ok) return;
   }
+  device = resolve();
+  if (!device || !isDeviceControllable(device)) return showToast('设备状态已变化，请刷新后重试');
   const url = device.probe.url;
   const title = device.hostName || '远程桌面';
   try {
@@ -727,13 +746,15 @@ function findVerifiedOwnedAccountDevice(device) {
     const accServer = normalizeServerBase(state.account.serverUrl);
     if (localServer && accServer && localServer !== accServer) return null;
   }
-  const ad = (Array.isArray(state.accountDevices) ? state.accountDevices : [])
+  const row = (Array.isArray(state.accountDevices) ? state.accountDevices : [])
     .find((item) => String(item.id) === String(device.id));
-  if (!ad) return null;
+  const ad = row?.pendingRemoval ? { ...row, ...row.pendingRemoval } : row;
+  if (!ad || (device.epoch != null && Boolean(ad.pendingRemoval) !== device.removing)) return null;
   const localKey = String(device.publicKey || device.nodeKey || '').trim().toLowerCase();
   const accKey = String(ad.nodeKey || ad.publicKey || '').trim().toLowerCase();
-  if (localKey && accKey && localKey !== accKey) return null;
-  if (!device.accountDevice && (!localKey || !accKey)) return null;
+  if (!localKey || localKey !== accKey || !ad.deviceId || !(ad.bindingGeneration > 0)) return null;
+  if (device.epoch != null && (device.epoch !== state.contextEpoch ||
+      device.server !== state.account.serverUrl || !device.binding)) return null;
   // C05/D03: Reject if product deviceId or bindingGeneration changed OR disappeared from the opened snapshot.
   const snapDeviceId = String(device.deviceId || '').trim();
   const accDeviceId = String(ad.deviceId || '').trim();
@@ -745,6 +766,14 @@ function findVerifiedOwnedAccountDevice(device) {
 }
 
 function openDetailSheet(device) {
+  const accountDevice = findVerifiedOwnedAccountDevice(device);
+  const binding = accountDevice && Object.freeze({
+    nodeKey: accountDevice.nodeKey || accountDevice.publicKey,
+    deviceId: accountDevice.deviceId,
+    bindingGeneration: accountDevice.bindingGeneration,
+  });
+  device = Object.freeze({ ...device, ...binding, binding, removing: Boolean(accountDevice?.pendingRemoval), epoch: state.contextEpoch,
+    server: state.account?.serverUrl });
   state.selectedDevice = device;
   const dlg = $('detail-dialog');
   const reachable = isDeviceControllable(device);
@@ -756,14 +785,14 @@ function openDetailSheet(device) {
   $('detail-connect-btn').hidden = !reachable;
 
   const owned = findVerifiedOwnedAccountDevice(device);
-  $('detail-rename-btn').hidden = !owned;
+  $('detail-rename-btn').hidden = !owned || device.removing;
   const delBtn = $('detail-delete-btn');
   if (device.manualSaved) {
     delBtn.hidden = false;
     delBtn.textContent = '移除本地快捷方式';
   } else if (owned) {
     delBtn.hidden = false;
-    delBtn.textContent = '从账号移除设备';
+    delBtn.textContent = device.removing ? '重试移除' : '从账号移除设备';
   } else {
     delBtn.hidden = true;
   }
@@ -796,9 +825,14 @@ async function refreshAndroid(epoch = state.contextEpoch) {
     const limit = formatBytes(state.quota.limitBytes);
     const pct = Math.min(100, Math.max(0, Number(state.quota.percent) || 0));
     const sev = state.quota.expired || pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : '';
-    $('android-quota-text').textContent = state.quota.expired ? `已用完 (${limit})` : `${used} / ${limit}`;
+    const server = state.quota.serverManaged;
+    const report = state.quota.serverStatus;
+    $('android-quota-text').textContent = server && !report ? '服务端用量待同步' :
+      server && !report.metered ? '服务端豁免' :
+      server && report.blocked ? `中转受限 (${limit})` :
+      state.quota.expired ? `已用完 (${limit})` : `${used} / ${limit} · ${server ? '服务端' : '本机估算'}`;
     const fill = $('android-quota-fill');
-    fill.style.width = `${pct}%`;
+    fill.style.width = server && !report?.metered ? '0%' : `${pct}%`;
     fill.className = `quota-fill${sev}`;
     $('about-direct-bytes').textContent = formatBytes(state.quota.directBytesUsed);
     $('quota-alert').hidden = !state.quota.expired;
@@ -833,6 +867,7 @@ async function refreshAndroid(epoch = state.contextEpoch) {
       }
     } catch (err) {
       if (epoch !== state.contextEpoch) return;
+      state.accountDevices = [];
       console.warn('android account /devices sync failed:', err);
     }
   }
@@ -1223,7 +1258,7 @@ function setupEvents() {
   });
 
   // P0 Fix: VPN toggle uses real state (never button text)
-  $('btn-vpn-toggle').addEventListener('click', () => {
+  $('btn-vpn-toggle').addEventListener('click', async () => {
     if (platform !== 'android' || state.vpnBusy) return;
     state.vpnBusy = true;
     $('btn-vpn-toggle').disabled = true;
@@ -1233,8 +1268,8 @@ function setupEvents() {
         window.SyRemoteAndroid.disconnect();
         showToast('正在断开连接...');
       } else {
-        window.SyRemoteAndroid.connect();
-        showToast('正在连接...');
+        await callAndroidAsync('connectWithOp');
+        showToast('已发起连接');
       }
     } catch (err) {
       showToast(`操作失败: ${err}`);
@@ -1284,16 +1319,17 @@ function setupEvents() {
       showToast(parsed.authKey || parsed.loginServer ? '已解析邀请信息' : '未识别到有效邀请链接');
     } catch { showToast('读取剪贴板失败'); }
   });
-  $('btn-enroll').addEventListener('click', () => {
+  $('btn-enroll').addEventListener('click', async () => {
     if (platform !== 'android') return;
     const server = $('input-login-server').value.trim();
     const key = $('input-auth-key').value.trim();
     const host = $('input-hostname').value.trim();
     if (!key) { $('enroll-feedback').textContent = '请填写预授权 Key 或邀请链接'; return; }
-    window.SyRemoteAndroid.enroll(server, key, host);
-    $('input-auth-key').value = '';
-    showToast('正在加入网络，请确认系统 VPN 授权');
-    setTimeout(() => refresh(true), 1500);
+    try {
+      await callAndroidAsync('enrollWithOp', server, key, host);
+      $('input-auth-key').value = '';
+      refresh(true);
+    } catch (err) { showToast(err.message); }
   });
 
   // Legacy Headscale API Key Sync (iOS) — preserves existing configs while honoring explicit disable/logout
@@ -1385,12 +1421,9 @@ function setupEvents() {
         if (!res || !res.loginServer || !res.authKey) {
           throw new Error('服务器未返回有效的入网凭据');
         }
-        if (typeof window.SyRemoteAndroid.enrollWithOp === 'function') {
-          window.SyRemoteAndroid.enrollWithOp(`enroll_${epoch}_${Date.now()}`, res.loginServer, res.authKey, '');
-        } else {
-          window.SyRemoteAndroid.enroll(res.loginServer, res.authKey, '');
-        }
         showToast('正在接入网络，请确认系统 VPN 授权');
+        await callAndroidAsync('enrollWithOp', res.loginServer, res.authKey, '');
+        if (epoch === state.contextEpoch && state.account.loggedIn) refresh(true);
       } catch (err) {
         if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
         showToast(`接入失败: ${err.message || err}`);
@@ -1544,6 +1577,7 @@ function setupEvents() {
     const d = state.selectedDevice;
     if (!d) return;
     $('detail-dialog').close();
+    state.renameDevice = d;
     $('mobile-rename-input').value = d.hostName || '';
     $('mobile-rename-error').hidden = true;
     $('rename-dialog').showModal();
@@ -1567,7 +1601,8 @@ function setupEvents() {
     const ok = await confirmAction(`移除设备「${d.hostName}」？`, '该设备将从当前账号解绑。', '移除设备', '取消', true);
     if (!ok || epoch !== state.contextEpoch || !findVerifiedOwnedAccountDevice(d)) return;
     try {
-      await callSyRemoteAPI('DELETE', `/devices/${owned.id}`);
+      await callSyRemoteAPI('DELETE', `/devices/${owned.id}`, { binding: d.binding });
+      if (epoch !== state.contextEpoch) return;
       showToast('已移除设备');
       refresh(true);
     } catch (err) {
@@ -1588,13 +1623,14 @@ function setupEvents() {
   $('rename-close').addEventListener('click', () => $('rename-dialog').close());
   $('rename-cancel').addEventListener('click', () => $('rename-dialog').close());
   $('rename-save').addEventListener('click', async () => {
-    const d = state.selectedDevice;
+    const d = state.renameDevice;
     const name = $('mobile-rename-input').value.trim();
     if (!d || !name) { $('mobile-rename-error').textContent = '请输入有效名称'; $('mobile-rename-error').hidden = false; return; }
     const owned = findVerifiedOwnedAccountDevice(d);
-    if (!owned) { $('mobile-rename-error').textContent = '无法核验该设备的账号归属'; $('mobile-rename-error').hidden = false; return; }
+    if (!owned || d.removing) { $('mobile-rename-error').textContent = '无法核验该设备的账号归属'; $('mobile-rename-error').hidden = false; return; }
     try {
-      await callSyRemoteAPI('PATCH', `/devices/${owned.id}`, { name });
+      await callSyRemoteAPI('PATCH', `/devices/${owned.id}`, { name, binding: d.binding });
+      if (d.epoch !== state.contextEpoch) return;
       $('rename-dialog').close();
       showToast('已重命名');
       refresh(true);

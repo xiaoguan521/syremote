@@ -454,3 +454,104 @@ test('D03: desktop DELETE aborts if nodeKey changed during confirmAction', async
   await handlers[0]();
   assert.equal(deleteCalls, 0, 'DELETE must NOT fire when nodeKey changed during confirmation');
 });
+
+function setupDeviceActions(h) {
+  h.eval(`
+    setupEvents();
+    state.account = { loggedIn:true, username:'alice' };
+    state.config = { hostEnabled:false };
+    state.accountDevices = [{id:11, nodeKey:'A', deviceId:'d', bindingGeneration:1}];
+    state.detailDevice = {id:'11', publicKey:'A', hostName:'test'};
+    confirmAction = async () => true;
+    refresh = async () => {};
+  `);
+}
+
+for (const failRead of [false, true]) {
+  test(`E03: background read (failure=${failRead}) cannot supersede a write`, async () => {
+    let finish;
+    const h = createDesktopHarness(async cmd => {
+      if (cmd === 'assist_update_config') return new Promise(resolve => { finish = resolve; });
+      if (cmd === 'assist_get_self' && !failRead) return { assistEnabled:true, activeGrants:[] };
+      throw new Error('read failed');
+    });
+    setupDeviceActions(h);
+    h.eval('state.assistSelf={assistEnabled:true,activeGrants:[]}');
+    const write = h.getEl('btn-assist-disable-in').listeners.get('click')[0]();
+    await h.eval('loadAssistSelf(true)');
+    finish({ assistEnabled:false, activeGrants:[] });
+    await write;
+    assert.equal(h.eval('state.assistSelf.assistEnabled'), false);
+  });
+}
+
+for (const action of ['rename','delete','connect']) {
+  for (const changed of [true,false]) {
+    test(`E02: ${action} from detail, changed=${changed}`, async () => {
+      const calls = [];
+      const h = createDesktopHarness(async (cmd,args) => {
+        if (['account_rename_device','account_delete_device','open_device'].includes(cmd)) calls.push(args);
+        throw new Error('stop at bridge');
+      });
+      setupDeviceActions(h);
+      h.eval('openDeviceDetail(state.detailDevice)');
+      const click = id => h.getEl(id).listeners.get('click')[0]();
+      if (action === 'rename') await click('detail-rename-btn');
+      if (changed) h.eval("state.accountDevices=[{id:11,nodeKey:'A',deviceId:'z',bindingGeneration:2}]");
+      if (action === 'connect') {
+        h.eval(`state.devices=[{id:'11',hostName:'test',publicKey:'${changed ? '' : 'A'}',online:true,probe:{reachable:true,url:'https://pc.example.test',activeSessions:0}}]`);
+      }
+      h.getEl('input-rename-device').value = 'newname';
+      await click(action === 'rename' ? 'rename-device-save-btn' : 'detail-' + action + '-btn');
+      assert.equal(calls.length, changed ? 0 : 1);
+      if (!changed && action !== 'connect') assert.equal(calls[0].binding.bindingGeneration, 1);
+    });
+  }
+}
+
+for (const [sessions, confirm, valid, opens] of [
+  [0, true, true, 1], [2, false, true, 0], [null, false, true, 0],
+  [1, true, false, 0], [1, true, true, 1],
+]) {
+  test(`E06: sessions=${sessions} consent=${confirm} grant=${valid}`, async () => {
+    let count = 0;
+    const h = createDesktopHarness(async cmd => {
+      if (cmd === 'assist_connect') return {activeSessions:sessions, grantId:2, target:{nodeId:3}, url:'https://pc.example.test'};
+      if (cmd === 'open_device') count++;
+      return {nodeId:1, activeGrants:valid ? [
+        {id:2, helperNodeId:1, targetNodeId:3, expiresAt:new Date(Date.now()+60000).toISOString()},
+      ] : []};
+    });
+    setupDeviceActions(h);
+    h.eval(`globalThis.prompts=0; confirmAction=async()=>{prompts++;return ${confirm}}`);
+    h.getEl('input-assist-verify-code').value = '123456';
+    await h.getEl('assist-code-submit-btn').listeners.get('click')[0]();
+    assert.equal(h.eval('prompts'), sessions === 0 ? 0 : 1);
+    assert.equal(count, opens);
+    h.eval('bumpDesktopContextEpoch()');
+  });
+}
+
+test('E02: a removed binding only permits retrying deletion', async () => {
+  const calls = [];
+  const h = createDesktopHarness(async (cmd,args) => {
+    if (cmd === 'account_delete_device') calls.push(args.binding);
+    throw new Error('stop at bridge');
+  });
+  setupDeviceActions(h);
+  h.eval("state.accountDevices=[{id:11,nodeKey:'A',pendingRemoval:{deviceId:'d',nodeKey:'A',bindingGeneration:1}}];openDeviceDetail(state.detailDevice)");
+  assert.ok(h.getEl('detail-rename-btn').classList.contains('hidden'));
+  await h.getEl('detail-delete-btn').listeners.get('click')[0]();
+  assert.equal(calls[0].deviceId, 'd');
+});
+
+test('E04: cleanup failures do not restore an ended local session', async () => {
+  const h = createDesktopHarness(async cmd => {
+    if (cmd === 'account_logout') return {localCleared:true, diskError:'disk',cleanupErrors:['network']};
+    throw new Error(cmd);
+  });
+  setupDeviceActions(h);
+  await h.getEl('btn-account-logout').listeners.get('click')[0]();
+  assert.equal(h.eval('state.account.loggedIn'), false);
+  assert.equal(h.eval('state.accountDevices.length'), 0);
+});

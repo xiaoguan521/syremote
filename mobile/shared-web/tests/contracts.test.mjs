@@ -521,7 +521,7 @@ test('G02: late /devices/enroll response after logout must not invoke Android en
       }
       queueMicrotask(() => h.window.__syremoteNativeResolve(reqId, true, { ok: true, status: 200, data: { devices: [], grants: [] } }));
     },
-    enroll: () => { enrollCalls += 1; },
+    enrollWithOp: () => { enrollCalls += 1; },
   };
 
   h = createHarness({
@@ -852,3 +852,87 @@ test('D03: iOS DELETE stops if deviceId and bindingGeneration disappear during c
   assert.equal(deleteCalls, 0, 'DELETE must NOT fire when deviceId/bindingGeneration disappeared during confirm');
 });
 
+
+test('E02: iOS DELETE stops if the key disappears during confirmation', async () => {
+  let deleteCalls = 0;
+  let h;
+  h = createHarness({
+    platform: 'ios',
+    initialStorage: {
+      'syremote-mobile-account-v1': JSON.stringify({
+        loggedIn: true,
+        serverUrl: 'https://ctrl.example.test',
+        token: 'tok-1',
+        username: 'alice',
+        plan: 'free',
+      }),
+    },
+    iosHandler: ({ id, action, payload }) => {
+      if (action === 'syremoteApi' && payload.method === 'DELETE') {
+        deleteCalls += 1;
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, { ok: true, status: 200, data: {} }));
+        return;
+      }
+      if (action === 'syremoteApi' && payload.path === '/devices') {
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {
+          ok: true,
+          status: 200,
+          data: {
+            devices: [{
+              id: 42,
+              deviceId: 'dev_1_42',
+              bindingGeneration: 1,
+              nodeKey: 'nodekey:42',
+              hostname: 'mac-mini',
+              dnsName: 'mac-mini.example.test',
+              online: true,
+            }],
+          },
+        }));
+        return;
+      }
+      queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, { reachable: true, url: 'https://mac-mini.example.test' }));
+    },
+  });
+
+  await flush();
+  h.eval(`
+    openDetailSheet(state.devices[0]);
+    confirmAction = async () => {
+      state.accountDevices = [{id:42,deviceId:'dev_1_42',bindingGeneration:1}];
+      return true;
+    };
+  `);
+  h.getEl('detail-delete-btn').click();
+  await flush();
+
+  assert.equal(deleteCalls, 0, 'DELETE must NOT fire when key disappeared during confirm');
+});
+
+
+test('E06: Android enrollment stays busy until the matching native reply', async () => {
+  let h, pending;
+  const bridge = {
+    getDevicesJSON: () => JSON.stringify({ok:false, devices:[], config:{}}),
+    accountApiAsync(id, method, server, path) {
+      const data = path === '/devices/enroll'
+        ? {loginServer:server, authKey:'example-key'} : {devices:[], grants:[]};
+      queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {ok:true, data}));
+    },
+    enrollWithOp(id) { pending = id; },
+  };
+  h = createHarness({platform:'android', androidBridge:bridge, initialStorage:{
+    'syremote-mobile-account-v1':JSON.stringify({loggedIn:true,serverUrl:'https://ctrl.example.test',token:'mock'}),
+  }});
+  await flush();
+  const button = h.getEl('btn-mobile-account-enroll');
+  button.click();
+  await flush();
+  assert.ok(pending);
+  assert.equal(button.disabled, true);
+  h.window.__syremoteNativeResolve('unrelated', true, true);
+  assert.equal(button.disabled, true);
+  h.window.__syremoteNativeResolve(pending, false, '已取消接入');
+  await flush();
+  assert.equal(button.disabled, false);
+});

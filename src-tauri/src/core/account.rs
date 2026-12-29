@@ -112,6 +112,12 @@ pub struct EnrollKeyResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDeviceInfo {
+    #[serde(default)]
+    pub pending_removal: Option<DeviceExpectation>,
+    #[serde(default)]
+    pub quota_source: String,
+    #[serde(default)]
+    pub relay_quota: Option<super::quota::ServerQuota>,
     pub id: u64,
     #[serde(default)]
     pub device_id: String,
@@ -162,6 +168,8 @@ pub struct AssistGrantInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistSelfResponse {
+    #[serde(default)]
+    pub revision: u64,
     pub node_id: u64,
     pub partner_id: String,
     pub assist_enabled: bool,
@@ -251,15 +259,50 @@ pub fn save_session(path: &Path, session: &AccountSession) -> std::io::Result<()
     let mut json = serde_json::to_string_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     json.push('\n');
-    fs::write(path, json)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-
+    // Replace atomically in the same directory. NamedTempFile is private on Unix.
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    file.write_all(json.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|err| err.error)?;
     Ok(())
+}
+
+/// Held under one mutex for both disk and memory commits, never across HTTP.
+pub struct SessionStore {
+    current: Option<AccountSession>,
+    revision: u64,
+}
+
+impl SessionStore {
+    pub fn new(current: Option<AccountSession>) -> Self {
+        Self {
+            current,
+            revision: 0,
+        }
+    }
+    pub fn snapshot(&self) -> (u64, Option<AccountSession>) {
+        (self.revision, self.current.clone())
+    }
+    pub fn commit(
+        &mut self,
+        path: &Path,
+        expected: Option<u64>,
+        session: AccountSession,
+    ) -> Result<bool, String> {
+        if expected.is_some_and(|rev| rev != self.revision) {
+            return Ok(false);
+        }
+        save_session(path, &session).map_err(|e| format!("保存登录凭据失败: {e}"))?;
+        self.current = Some(session);
+        self.revision += 1;
+        Ok(true)
+    }
+    pub fn logout(&mut self, path: &Path) -> Result<(), String> {
+        self.revision += 1;
+        self.current = None;
+        clear_session(path)
+    }
 }
 
 pub fn clear_session(path: &Path) -> Result<(), String> {
@@ -414,9 +457,18 @@ struct DeviceEnvelope {
     device: AccountDeviceInfo,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceExpectation {
+    pub node_key: String,
+    pub device_id: String,
+    pub binding_generation: u64,
+}
+
 pub async fn rename_device(
     client: &reqwest::Client,
     session: &AccountSession,
+    binding: &DeviceExpectation,
     node_id: u64,
     new_name: &str,
 ) -> Result<AccountDeviceInfo, String> {
@@ -424,7 +476,7 @@ pub async fn rename_device(
     let resp = client
         .patch(format!("{base}/syremote/api/devices/{node_id}"))
         .bearer_auth(&session.token)
-        .json(&serde_json::json!({ "name": new_name.trim() }))
+        .json(&serde_json::json!({ "name": new_name.trim(), "binding":binding }))
         .send()
         .await
         .map_err(|e| format!("重命名设备失败: {e}"))?;
@@ -435,12 +487,14 @@ pub async fn rename_device(
 pub async fn delete_device(
     client: &reqwest::Client,
     session: &AccountSession,
+    binding: &DeviceExpectation,
     node_id: u64,
 ) -> Result<(), String> {
     let base = normalize_server_url(&session.server_url)?;
     let resp = client
         .delete(format!("{base}/syremote/api/devices/{node_id}"))
         .bearer_auth(&session.token)
+        .json(&serde_json::json!({"binding":binding}))
         .send()
         .await
         .map_err(|e| format!("移除设备失败: {e}"))?;
@@ -475,37 +529,31 @@ pub async fn assist_get_self(
     parse_response(resp).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistUpdate {
+    pub assist_enabled: Option<bool>,
+    pub refresh_code: bool,
+    pub custom_code: Option<String>,
+    pub expected_revision: Option<u64>,
+}
+
 pub async fn assist_update_config(
     client: &reqwest::Client,
     session: &AccountSession,
     node_id: u64,
     node_key: &str,
-    assist_enabled: Option<bool>,
-    refresh_code: bool,
-    custom_code: Option<String>,
+    update: AssistUpdate,
 ) -> Result<AssistSelfResponse, String> {
     let base = normalize_server_url(&session.server_url)?;
-    let mut body = serde_json::Map::new();
-    if node_id > 0 {
-        body.insert("nodeId".into(), serde_json::json!(node_id));
-    }
-    if !node_key.trim().is_empty() {
-        body.insert("nodeKey".into(), serde_json::json!(node_key.trim()));
-    }
-    if let Some(enabled) = assist_enabled {
-        body.insert("assistEnabled".into(), serde_json::json!(enabled));
-    }
-    if refresh_code {
-        body.insert("refreshCode".into(), serde_json::json!(true));
-    }
-    if let Some(code) = custom_code {
-        body.insert("customCode".into(), serde_json::json!(code));
-    }
+    let mut body = serde_json::to_value(update).map_err(|err| err.to_string())?;
+    body["nodeId"] = node_id.into();
+    body["nodeKey"] = node_key.trim().into();
 
     let resp = client
         .post(format!("{base}/syremote/api/assist/config"))
         .bearer_auth(&session.token)
-        .json(&serde_json::Value::Object(body))
+        .json(&body)
         .send()
         .await
         .map_err(|e| format!("更新远程协助设置失败: {e}"))?;
@@ -599,6 +647,20 @@ mod tests {
         let pub_json = serde_json::to_string(&public).unwrap();
         assert!(!pub_json.contains("secret-bearer-token"));
 
+        let mut store = SessionStore::new(Some(loaded));
+        let (rev, _) = store.snapshot();
+        store.logout(&file).unwrap();
+        assert!(!store.commit(&file, Some(rev), sess.clone()).unwrap());
+        assert!(load_session(&file).is_none());
+        let mut other = sess.clone();
+        other.username = "bob".into();
+        store.commit(&file, None, other.clone()).unwrap();
+        assert!(!store.commit(&file, Some(rev), sess.clone()).unwrap());
+        assert_eq!(load_session(&file), Some(other.clone()));
+        assert!(store.commit(dir.path(), None, sess).is_err());
+        assert_eq!(store.snapshot().1, Some(other));
+        assert!(store.logout(dir.path()).is_err());
+        assert!(store.snapshot().1.is_none());
         clear_session(&file).unwrap();
         assert!(load_session(&file).is_none());
     }

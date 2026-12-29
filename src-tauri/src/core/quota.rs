@@ -23,6 +23,8 @@ pub fn resolve_relay_limit_bytes() -> u64 {
 #[serde(rename_all = "camelCase")]
 pub struct QuotaPersistedState {
     #[serde(default)]
+    pub server_managed: bool,
+    #[serde(default)]
     pub node_id: String,
     #[serde(default = "default_limit_bytes")]
     pub limit_bytes: u64,
@@ -60,7 +62,20 @@ impl QuotaPersistedState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServerQuota {
+    pub used_bytes: u64,
+    pub limit_bytes: u64,
+    pub metered: bool,
+    pub blocked: bool,
+    pub generation: u64,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuotaSnapshot {
+    pub server_managed: bool,
+    pub server_status: Option<ServerQuota>,
     pub node_id: String,
     pub limit_bytes: u64,
     pub relay_bytes_used: u64,
@@ -95,6 +110,7 @@ pub struct RelayQuotaTracker {
     file_path: Option<PathBuf>,
     limit_bytes: u64,
     state: QuotaPersistedState,
+    server_status: Option<ServerQuota>,
     peer_baselines: HashMap<String, PeerBaseline>,
     active_direct_peers: usize,
     active_relayed_peers: usize,
@@ -112,6 +128,7 @@ impl RelayQuotaTracker {
             .and_then(load_state)
             .unwrap_or_else(|| QuotaPersistedState {
                 node_id: String::new(),
+                server_managed: false,
                 limit_bytes: limit,
                 relay_bytes_used: 0,
                 direct_bytes_used: 0,
@@ -125,16 +142,39 @@ impl RelayQuotaTracker {
             file_path,
             limit_bytes: limit,
             state,
+            server_status: None,
             peer_baselines: HashMap::new(),
             active_direct_peers: 0,
             active_relayed_peers: 0,
         }
     }
 
+    // Only the authenticated directory can select the authority. A missing
+    // ledger sample does not make a server-controlled node locally metered.
+    pub fn set_authority(&mut self, node: &str, source: &str, report: Option<ServerQuota>) {
+        if node.is_empty() || self.state.node_id != node || !matches!(source, "server" | "local") {
+            return;
+        }
+        let managed = source == "server";
+        if self.state.server_managed != managed {
+            self.state.server_managed = managed;
+            self.peer_baselines.clear();
+            self.persist();
+        }
+        self.server_status = if managed { report } else { None };
+    }
+
     pub fn snapshot(&self) -> QuotaSnapshot {
-        let remaining_bytes = self.state.limit_bytes.saturating_sub(self.state.relay_bytes_used);
-        let percent = if self.state.limit_bytes > 0 {
-            let pct = (self.state.relay_bytes_used as f64 / self.state.limit_bytes as f64) * 100.0;
+        let (used, limit) = if self.state.server_managed {
+            self.server_status
+                .as_ref()
+                .map_or((0, 0), |q| (q.used_bytes, q.limit_bytes))
+        } else {
+            (self.state.relay_bytes_used, self.state.limit_bytes)
+        };
+        let remaining_bytes = limit.saturating_sub(used);
+        let percent = if limit > 0 {
+            let pct = (used as f64 / limit as f64) * 100.0;
             (pct.min(100.0) * 10.0).round() / 10.0
         } else {
             0.0
@@ -142,12 +182,14 @@ impl RelayQuotaTracker {
 
         QuotaSnapshot {
             node_id: self.state.node_id.clone(),
-            limit_bytes: self.state.limit_bytes,
-            relay_bytes_used: self.state.relay_bytes_used,
+            limit_bytes: limit,
+            relay_bytes_used: used,
             direct_bytes_used: self.state.direct_bytes_used,
             remaining_bytes,
             percent,
-            expired: self.state.expired,
+            server_managed: self.state.server_managed,
+            server_status: self.server_status.clone(),
+            expired: !self.state.server_managed && self.state.expired,
             expired_at: self.state.expired_at.clone(),
             updated_at: self.state.updated_at.clone(),
             active_direct_peers: self.active_direct_peers,
@@ -170,10 +212,12 @@ impl RelayQuotaTracker {
 
     pub fn reset_for_new_enrollment(&mut self, node_id: &str) -> QuotaSnapshot {
         self.peer_baselines.clear();
+        self.server_status = None;
         self.active_direct_peers = 0;
         self.active_relayed_peers = 0;
         self.state = QuotaPersistedState {
             node_id: node_id.trim().to_string(),
+            server_managed: false,
             limit_bytes: self.limit_bytes,
             relay_bytes_used: 0,
             direct_bytes_used: 0,
@@ -219,9 +263,9 @@ impl RelayQuotaTracker {
             };
 
             if peer.online && peer.active {
-                if peer.is_direct {
+                if peer.is_direct == Some(true) {
                     active_direct += 1;
-                } else {
+                } else if peer.is_direct == Some(false) {
                     active_relayed += 1;
                 }
             }
@@ -258,9 +302,9 @@ impl RelayQuotaTracker {
             );
 
             if delta_total > 0 {
-                if peer.is_direct {
+                if peer.is_direct == Some(true) {
                     added_direct_bytes = added_direct_bytes.saturating_add(delta_total);
-                } else {
+                } else if peer.is_direct == Some(false) && !self.state.server_managed {
                     added_relay_bytes = added_relay_bytes.saturating_add(delta_total);
                 }
             }
@@ -297,7 +341,7 @@ impl RelayQuotaTracker {
         }
 
         let running = status.backend_state == "Running";
-        let should_enforce_expiry = self.state.expired && running;
+        let should_enforce_expiry = !self.state.server_managed && self.state.expired && running;
 
         QuotaUpdate {
             changed,
@@ -334,8 +378,12 @@ mod tests {
             ipv4: "100.64.0.2".into(),
             ipv6: String::new(),
             relay: "hkg".into(),
-            cur_addr: if is_direct { "1.2.3.4:41641".into() } else { String::new() },
-            is_direct,
+            cur_addr: if is_direct {
+                "1.2.3.4:41641".into()
+            } else {
+                String::new()
+            },
+            is_direct: Some(is_direct),
             rx_bytes: rx,
             tx_bytes: tx,
             last_seen: String::new(),
@@ -412,5 +460,42 @@ mod tests {
         let fresh = tracker.ingest_status(&make_status("node-b", vec![make_peer("p", false, 10, 0)]));
         assert!(!fresh.snapshot.expired);
         assert_eq!(fresh.snapshot.relay_bytes_used, 0);
+    }
+
+    #[test]
+    fn server_quota_never_triggers_local_logout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quota.json");
+        let mut q = RelayQuotaTracker::new(Some(path.clone()), 100);
+        q.ingest_status(&make_status("me", vec![make_peer("p", false, 0, 0)]));
+        let mut unknown = make_peer("p", false, 1000, 0);
+        unknown.is_direct = None;
+        assert_eq!(
+            q.ingest_status(&make_status("me", vec![unknown]))
+                .added_relay_bytes,
+            0
+        );
+        q.set_authority(
+            "me",
+            "server",
+            Some(ServerQuota {
+                used_bytes: 500,
+                limit_bytes: 500,
+                metered: true,
+                blocked: true,
+                generation: 1,
+                action: "deny-relay".into(),
+            }),
+        );
+        assert_eq!(q.snapshot().limit_bytes, 500);
+        assert!(!q.snapshot().expired);
+        let mut q = RelayQuotaTracker::new(Some(path), 100);
+        assert!(q.snapshot().server_managed);
+        q.ingest_status(&make_status("me", vec![make_peer("p", false, 0, 0)]));
+        let sample = q.ingest_status(&make_status("me", vec![make_peer("p", false, 500, 0)]));
+        assert!(!sample.should_enforce_expiry);
+        assert_eq!(sample.added_relay_bytes, 0);
+        q.set_authority("me", "local", None);
+        assert!(!q.snapshot().server_managed);
     }
 }

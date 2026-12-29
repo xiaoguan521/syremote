@@ -67,7 +67,8 @@ impl HostManager {
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return true,
-                Ok(Some(_)) | Err(_) => {
+                Err(_) => return true,
+                Ok(Some(_)) => {
                     self.child = None;
                 }
             }
@@ -199,6 +200,10 @@ impl HostManager {
             }
         }
 
+        // A detached helper exiting does not prove our original child exited.
+        if self.child.is_some() {
+            stopped = !self.is_running();
+        }
         if stopped {
             self.started_by_us = false;
         }

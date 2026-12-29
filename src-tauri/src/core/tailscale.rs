@@ -32,7 +32,7 @@ pub struct NodeInfo {
     pub ipv6: String,
     pub relay: String,
     pub cur_addr: String,
-    pub is_direct: bool,
+    pub is_direct: Option<bool>,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub last_seen: String,
@@ -84,6 +84,8 @@ pub struct ProbeResult {
     pub info: Option<Value>,
     #[serde(default)]
     pub active_sessions: usize,
+    #[serde(default)]
+    pub sessions_known: bool,
     #[serde(default)]
     pub controller_peer_ids: Vec<String>,
 }
@@ -171,7 +173,13 @@ impl From<RawNode> for NodeInfo {
         let relay = raw.relay.trim().to_string();
         // In Tailscale status --json, Relay is the peer's home DERP region (often
         // populated even on direct P2P links); CurAddr non-empty indicates direct UDP.
-        let is_direct = !cur_addr.is_empty();
+        let is_direct = if !cur_addr.is_empty() {
+            Some(true)
+        } else if raw.online && raw.active && !relay.is_empty() {
+            Some(false)
+        } else {
+            None
+        };
         let host_name = if !raw.host_name.trim().is_empty() {
             raw.host_name.trim().to_string()
         } else {
@@ -578,6 +586,7 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
                 let info = resp.json::<Value>().await.ok();
                 if is_tailremote_device_response(status, info.as_ref()) {
                     let mut active_sessions = 0;
+                    let mut sessions_known = false;
                     let mut controller_peer_ids = Vec::new();
                     if status != 401 {
                         let status_url = format!("{base}/api/status");
@@ -585,6 +594,8 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
                             if st_resp.status().is_success() {
                                 if let Ok(st_val) = st_resp.json::<Value>().await {
                                     let (cnt, pids) = parse_tailremote_session_summary(&st_val);
+                                    sessions_known = st_val["sessions"].is_array()
+                                        || st_val["connections"].is_u64();
                                     active_sessions = cnt;
                                     controller_peer_ids = pids;
                                 }
@@ -597,6 +608,7 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
                         status,
                         info,
                         active_sessions,
+                        sessions_known,
                         controller_peer_ids,
                     };
                 }
@@ -609,6 +621,7 @@ pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Du
         status: 0,
         info: None,
         active_sessions: 0,
+        sessions_known: false,
         controller_peer_ids: Vec::new(),
     }
 }
@@ -669,9 +682,9 @@ mod tests {
         assert_eq!(st.peers.len(), 2);
 
         let laptop = st.peers.iter().find(|p| p.id == "peer-relay").unwrap();
-        assert!(!laptop.is_direct);
+        assert_eq!(laptop.is_direct, Some(false));
         let office = st.peers.iter().find(|p| p.id == "peer-direct").unwrap();
-        assert!(office.is_direct);
+        assert_eq!(office.is_direct, Some(true));
         assert_eq!(office.tags, vec!["tag:host"]);
     }
 

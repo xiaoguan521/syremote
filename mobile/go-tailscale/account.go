@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -133,6 +134,9 @@ func AccountAPIRequest(
 	if env.OK {
 		if len(trimmedBody) > 0 && json.Valid(trimmedBody) {
 			env.Data = json.RawMessage(trimmedBody)
+			if m == http.MethodGet && cleanPath == "/devices" && token != "" && resp.Request.URL.String() == fullURL {
+				syncRelayAuthority(base, trimmedBody)
+			}
 		} else {
 			env.Data = json.RawMessage(`{}`)
 		}
@@ -225,4 +229,37 @@ func WaitAndProbeAssistTarget(
 		"url":       finalURL,
 	})
 	return string(b), nil
+}
+
+// Do not apply a directory response to a different network or local device.
+func syncRelayAuthority(base string, body []byte) {
+	var data struct {
+		Devices []struct {
+			ID       uint64       `json:"id"`
+			NodeKey  string       `json:"nodeKey"`
+			DeviceID string       `json:"deviceId"`
+			Source   string       `json:"quotaSource"`
+			Report   *ServerQuota `json:"relayQuota"`
+		} `json:"devices"`
+	}
+	if json.Unmarshal(body, &data) != nil {
+		return
+	}
+	rt.mu.Lock()
+	lb, tracker, server := rt.backend, rt.quota, rt.loginServer
+	rt.mu.Unlock()
+	if lb == nil || tracker == nil || strings.TrimRight(server, "/") != base {
+		return
+	}
+	st := lb.Status()
+	if st == nil || st.Self == nil {
+		return
+	}
+	for _, d := range data.Devices {
+		id := strconv.FormatUint(d.ID, 10)
+		if id == string(st.Self.ID) && d.DeviceID != "" && d.NodeKey == st.Self.PublicKey.String() {
+			tracker.setAuthority(id, d.Source, d.Report)
+			return
+		}
+	}
 }

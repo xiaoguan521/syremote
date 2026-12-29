@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tailscale/wireguard-go/tun"
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
@@ -51,7 +50,7 @@ type NodeInfoDTO struct {
 	IPv6           string   `json:"ipv6"`
 	Relay          string   `json:"relay"`
 	CurAddr        string   `json:"curAddr"`
-	IsDirect       bool     `json:"isDirect"`
+	IsDirect       *bool    `json:"isDirect"`
 	RxBytes        int64    `json:"rxBytes"`
 	TxBytes        int64    `json:"txBytes"`
 	LastSeen       string   `json:"lastSeen"`
@@ -83,13 +82,13 @@ type MobileConfigDTO struct {
 
 // DevicesResponseDTO is returned by GetDevicesJSON to the mobile web UI.
 type DevicesResponseDTO struct {
-	OK          bool               `json:"ok"`
-	Status      *StatusDTO         `json:"status,omitempty"`
-	Devices     []DeviceEntryDTO   `json:"devices"`
-	Error       string             `json:"error,omitempty"`
-	Quota       RelayQuotaSnapshot `json:"quota"`
-	Config      MobileConfigDTO    `json:"config"`
-	VPNActive   bool               `json:"vpnActive"`
+	OK        bool               `json:"ok"`
+	Status    *StatusDTO         `json:"status,omitempty"`
+	Devices   []DeviceEntryDTO   `json:"devices"`
+	Error     string             `json:"error,omitempty"`
+	Quota     RelayQuotaSnapshot `json:"quota"`
+	Config    MobileConfigDTO    `json:"config"`
+	VPNActive bool               `json:"vpnActive"`
 }
 
 type engineRuntime struct {
@@ -221,7 +220,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		if fd < 0 {
 			return nil
 		}
-		dev, _, err := tun.CreateUnmonitoredTUNFromFD(fd)
+		dev, _, err := wrapTunFD(fd)
 		if err != nil {
 			return fmt.Errorf("wrap android tun fd %d: %w", fd, err)
 		}
@@ -520,6 +519,15 @@ func ParseEnrollJSON(raw string) string {
 	return string(b)
 }
 
+// A home DERP alone says nothing about an idle peer's current path.
+func routeKind(p *ipnstate.PeerStatus) *bool {
+	direct := strings.TrimSpace(p.CurAddr) != ""
+	if !direct && (!p.Online || !p.Active || strings.TrimSpace(p.Relay) == "") {
+		return nil
+	}
+	return &direct
+}
+
 func peerToDTO(p *ipnstate.PeerStatus) NodeInfoDTO {
 	var ips []string
 	var ipv4, ipv6 string
@@ -555,7 +563,7 @@ func peerToDTO(p *ipnstate.PeerStatus) NodeInfoDTO {
 		IPv6:           ipv6,
 		Relay:          p.Relay,
 		CurAddr:        p.CurAddr,
-		IsDirect:       strings.TrimSpace(p.CurAddr) != "",
+		IsDirect:       routeKind(p),
 		RxBytes:        p.RxBytes,
 		TxBytes:        p.TxBytes,
 		LastSeen:       lastSeen,
@@ -631,7 +639,7 @@ func GetDevicesJSON() (string, error) {
 			rt.mu.Unlock()
 			if !already {
 				go func() {
-					logLine("Relay traffic quota reached 200 MB; logging out automatically")
+					logLine("Local relay quota reached (%d bytes)", snap.LimitBytes)
 					_ = Logout()
 				}()
 			}

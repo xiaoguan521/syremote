@@ -52,7 +52,9 @@ pub(crate) struct AppState {
     paths: AppPaths,
     http_client: reqwest::Client,
     pub(crate) config: Mutex<SyRemoteConfig>,
-    account_session: Mutex<Option<AccountSession>>,
+    account_session: Mutex<account::SessionStore>,
+    auth_change: tokio::sync::Mutex<()>,
+    host_change: tokio::sync::Mutex<()>,
     quota: Mutex<RelayQuotaTracker>,
     host: Mutex<HostManager>,
     daemon_child: Mutex<Option<Child>>,
@@ -767,6 +769,10 @@ impl AppState {
     }
 
     async fn enforce_relay_quota_expiry(&self, app: &AppHandle) {
+        let _host = self.host_change.lock().await;
+        if !self.quota.lock().unwrap().snapshot().expired {
+            return;
+        }
         if self
             .quota_expiry_in_flight
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -869,8 +875,17 @@ impl AppState {
         app: &AppHandle,
         enabled: bool,
     ) -> Result<StatusResponse, String> {
+        let _guard = self.host_change.lock().await;
+        self.set_host_locked(app, enabled).await
+    }
+
+    async fn set_host_locked(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<StatusResponse, String> {
         let updated = {
-            let mut cfg = self.config.lock().unwrap();
+            let mut cfg = self.config.lock().unwrap().clone();
             cfg.host_enabled = enabled;
             cfg.save(&self.paths.config_file)
                 .map_err(|e| format!("failed to save config: {e}"))?
@@ -958,6 +973,10 @@ fn save_config(
     state: State<'_, Arc<AppState>>,
     patch: ConfigPatch,
 ) -> Result<SyRemoteConfig, String> {
+    let _host = state
+        .host_change
+        .try_lock()
+        .map_err(|_| "正在更新本机访问，请稍后重试".to_string())?;
     let mut cfg = state.config.lock().unwrap();
     if let Some(v) = patch.login_server {
         cfg.login_server = v;
@@ -1061,7 +1080,7 @@ struct AccountAuthActionResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AssistConnectActionResult {
-    opened: bool,
+    active_sessions: Option<usize>,
     url: String,
     grant_id: u64,
     expires_at: String,
@@ -1074,7 +1093,8 @@ impl AppState {
         self.account_session
             .lock()
             .unwrap()
-            .clone()
+            .snapshot()
+            .1
             .ok_or_else(|| "请先登录 SyRemote 账号".to_string())
     }
 
@@ -1100,6 +1120,7 @@ impl AppState {
         app: &AppHandle,
         opts: EnrollOptions,
     ) -> Result<StatusResponse, String> {
+        let _host = self.host_change.lock().await;
         let merged = {
             let cfg = self.config.lock().unwrap();
             EnrollOptions {
@@ -1229,9 +1250,11 @@ impl AppState {
             is_admin: auth.account.is_admin,
             headscale_user_id: auth.account.headscale_user_id,
         };
-        account::save_session(&self.paths.session_file, &sess)
-            .map_err(|e| format!("保存登录凭据失败: {e}"))?;
-        *self.account_session.lock().unwrap() = Some(sess.clone());
+        self.account_session.lock().unwrap().commit(
+            &self.paths.session_file,
+            None,
+            sess.clone(),
+        )?;
 
         {
             let mut cfg = self.config.lock().unwrap();
@@ -1277,6 +1300,7 @@ async fn disconnect(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> Result<StatusResponse, String> {
+    let _host_change = state.host_change.lock().await;
     let serve_err = state.stop_serve().await.err();
     let down_err = state
         .run_cli(build_down_args(), Duration::from_secs(15))
@@ -1295,10 +1319,8 @@ async fn disconnect(
 }
 
 #[tauri::command]
-async fn logout(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-) -> Result<StatusResponse, String> {
+async fn logout(state: State<'_, Arc<AppState>>, app: AppHandle) -> Result<StatusResponse, String> {
+    let _host_change = state.host_change.lock().await;
     close_all_viewer_windows(&app);
     let serve_err = state.stop_serve().await.err();
     let host_stopped = state.host.lock().unwrap().stop(false);
@@ -1467,7 +1489,7 @@ async fn account_get_session(
     state: State<'_, Arc<AppState>>,
     refresh: Option<bool>,
 ) -> Result<PublicAccountSession, String> {
-    let current = state.account_session.lock().unwrap().clone();
+    let (revision, current) = state.account_session.lock().unwrap().snapshot();
     let Some(mut sess) = current else {
         return Ok(PublicAccountSession::default());
     };
@@ -1480,8 +1502,15 @@ async fn account_get_session(
             sess.plan = info.plan.clone();
             sess.is_admin = info.is_admin;
             sess.headscale_user_id = info.headscale_user_id;
-            let _ = account::save_session(&state.paths.session_file, &sess);
-            *state.account_session.lock().unwrap() = Some(sess.clone());
+            let mut store = state.account_session.lock().unwrap();
+            if !store.commit(&state.paths.session_file, Some(revision), sess.clone())? {
+                return Ok(store
+                    .snapshot()
+                    .1
+                    .as_ref()
+                    .map(PublicAccountSession::from)
+                    .unwrap_or_default());
+            }
             public = PublicAccountSession::from(&sess);
             public.devices_count = info.devices_count;
         }
@@ -1501,6 +1530,7 @@ async fn account_register(
     invite_code: Option<String>,
     auto_enroll: Option<bool>,
 ) -> Result<AccountAuthActionResult, String> {
+    let _auth = state.auth_change.lock().await;
     let base = account::normalize_server_url(&server_url)?;
     let auth = account::register(
         &state.http_client,
@@ -1568,6 +1598,7 @@ async fn account_login(
     password: String,
     auto_enroll: Option<bool>,
 ) -> Result<AccountAuthActionResult, String> {
+    let _auth = state.auth_change.lock().await;
     let base = account::normalize_server_url(&server_url)?;
     let auth = account::login(&state.http_client, &base, &username, &password).await?;
     let sess = state.persist_auth_session(&base, &auth)?;
@@ -1642,15 +1673,28 @@ async fn account_login(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogoutOutcome {
+    local_cleared: bool,
+    disk_error: Option<String>,
+    cleanup_errors: Vec<String>,
+}
+
 #[tauri::command]
 async fn account_logout(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     disconnect_network: Option<bool>,
-) -> Result<StatusResponse, String> {
-    account::clear_session(&state.paths.session_file)?;
-    *state.account_session.lock().unwrap() = None;
-
+) -> Result<LogoutOutcome, String> {
+    let _auth = state.auth_change.lock().await;
+    let _host = state.host_change.lock().await;
+    let disk_error = state
+        .account_session
+        .lock()
+        .unwrap()
+        .logout(&state.paths.session_file)
+        .err();
     let mut cleanup_errs = Vec::new();
     if disconnect_network.unwrap_or(false) {
         close_all_viewer_windows(&app);
@@ -1668,14 +1712,11 @@ async fn account_logout(
         }
     }
 
-    if !cleanup_errs.is_empty() {
-        return Err(format!(
-            "已退出账号，但以下清理未完成：{}",
-            cleanup_errs.join("；")
-        ));
-    }
-
-    Ok(state.get_status_internal(&app).await)
+    Ok(LogoutOutcome {
+        local_cleared: true,
+        disk_error,
+        cleanup_errors: cleanup_errs,
+    })
 }
 
 #[tauri::command]
@@ -1684,6 +1725,7 @@ async fn account_auto_enroll(
     app: AppHandle,
     hostname: Option<String>,
 ) -> Result<StatusResponse, String> {
+    let _auth_change = state.auth_change.lock().await;
     let sess = state.require_session()?;
     let ek = account::request_enroll_key(&state.http_client, &sess).await?;
     state
@@ -1705,26 +1747,50 @@ async fn account_list_devices(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<AccountDeviceInfo>, String> {
     let sess = state.require_session()?;
-    account::list_devices(&state.http_client, &sess).await
+    let devices = account::list_devices(&state.http_client, &sess).await?;
+    if let Ok((id, key)) = state.local_self_identity().await {
+        let same_server = state
+            .config
+            .lock()
+            .unwrap()
+            .login_server
+            .trim_end_matches('/')
+            == sess.server_url.trim_end_matches('/');
+        if same_server && id > 0 && !key.is_empty() {
+            if let Some(device) = devices
+                .iter()
+                .find(|d| d.id == id && d.node_key == key && !d.device_id.is_empty())
+            {
+                state.quota.lock().unwrap().set_authority(
+                    &id.to_string(),
+                    &device.quota_source,
+                    device.relay_quota.clone(),
+                );
+            }
+        }
+    }
+    Ok(devices)
 }
 
 #[tauri::command]
 async fn account_rename_device(
     state: State<'_, Arc<AppState>>,
+    binding: account::DeviceExpectation,
     node_id: u64,
     name: String,
 ) -> Result<AccountDeviceInfo, String> {
     let sess = state.require_session()?;
-    account::rename_device(&state.http_client, &sess, node_id, &name).await
+    account::rename_device(&state.http_client, &sess, &binding, node_id, &name).await
 }
 
 #[tauri::command]
 async fn account_delete_device(
     state: State<'_, Arc<AppState>>,
+    binding: account::DeviceExpectation,
     node_id: u64,
 ) -> Result<(), String> {
     let sess = state.require_session()?;
-    account::delete_device(&state.http_client, &sess, node_id).await
+    account::delete_device(&state.http_client, &sess, &binding, node_id).await
 }
 
 #[tauri::command]
@@ -1743,84 +1809,85 @@ async fn assist_update_config(
     custom_code: Option<String>,
     close_host: Option<bool>,
 ) -> Result<AssistSelfResponse, String> {
+    let _auth_change = state.auth_change.lock().await;
+    // Prepare the local endpoint first. Never undo a remote write from
+    // another client. Only undo a host that this operation turned on.
+    let _guard = state.host_change.lock().await;
     let sess = state.require_session()?;
     let (node_id, node_key) = state.local_self_identity().await?;
-
-    // D04: Require known prior server-side assistEnabled state before mutating when enabling,
-    // so compensation only reverts a transition this call actually performed.
-    let prev_assist_enabled = if assist_enabled == Some(true) {
-        Some(
-            account::assist_get_self(&state.http_client, &sess, node_id, &node_key)
-                .await
-                .map_err(|e| format!("无法核对当前服务端协助状态，已中止开启：{e}"))?
-                .assist_enabled,
-        )
+    let enabling = assist_enabled == Some(true);
+    let expected_revision = if enabling {
+        let previous =
+            account::assist_get_self(&state.http_client, &sess, node_id, &node_key).await?;
+        if previous.revision == 0 {
+            return Err("请先升级服务端，再开启远程协助".into());
+        }
+        Some(previous.revision)
     } else {
         None
     };
-
-    let resp = account::assist_update_config(
-        &state.http_client,
-        &sess,
-        node_id,
-        &node_key,
-        assist_enabled,
-        refresh_code.unwrap_or(false),
-        custom_code,
-    )
-    .await?;
-
-    if assist_enabled == Some(true) {
-        let host_on = state.config.lock().unwrap().host_enabled;
-        let local_err = if !host_on {
-            state.toggle_host_internal(&app, true).await.err()
-        } else {
-            let host_res = state.start_host_attached();
-            if !host_res.ok {
-                let msg = if host_res.reason.trim().is_empty() {
-                    "本机远控服务未就绪".to_string()
-                } else {
-                    host_res.reason
-                };
-                Some(format!("本机远控服务启动失败：{msg}"))
+    let host_on = state.config.lock().unwrap().host_enabled;
+    let result = async {
+        if enabling {
+            if !host_on {
+                state.set_host_locked(&app, true).await?;
             } else {
-                state.ensure_serve().await.err()
+                let host = state.start_host_attached();
+                if !host.ok {
+                    return Err(format!("本机远控服务启动失败：{}", host.reason));
+                }
+                state.ensure_serve().await?;
             }
-        };
-        if let Some(err_msg) = local_err {
-            if prev_assist_enabled == Some(false) {
-                let comp_res = account::assist_update_config(
-                    &state.http_client,
-                    &sess,
-                    node_id,
-                    &node_key,
-                    Some(false),
-                    false,
-                    None,
-                )
-                .await;
-                let comp_note = match comp_res {
-                    Ok(_) => "已回退本次新开启的服务端接收协助开关",
-                    Err(_) => "回退服务端接收协助开关失败，请手动关闭并重试",
-                };
-                return Err(format!("{err_msg}（{comp_note}）"));
+        }
+        if enabling {
+            let mut ready = false;
+            for _ in 0..12 {
+                if host_health_check(Duration::from_millis(200)).await {
+                    ready = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            return Err(err_msg);
+            if !ready {
+                return Err("本机远控服务未通过就绪检查".to_string());
+            }
         }
-    } else if assist_enabled == Some(false) && close_host == Some(true) {
-        let host_on = state.config.lock().unwrap().host_enabled;
-        if host_on {
-            state.toggle_host_internal(&app, false).await?;
-        }
+        account::assist_update_config(
+            &state.http_client,
+            &sess,
+            node_id,
+            &node_key,
+            account::AssistUpdate {
+                assist_enabled,
+                refresh_code: refresh_code.unwrap_or(false),
+                custom_code,
+                expected_revision,
+            },
+        )
+        .await
     }
-
+    .await;
+    let resp = match result {
+        Ok(resp) => resp,
+        Err(err) => {
+            let rollback = enabling && !host_on && state.config.lock().unwrap().host_enabled;
+            if rollback {
+                if let Err(stop) = state.set_host_locked(&app, false).await {
+                    return Err(format!("{err}。恢复本机访问状态失败：{stop}"));
+                }
+            }
+            return Err(err);
+        }
+    };
+    if assist_enabled == Some(false) && close_host == Some(true) && host_on {
+        state.set_host_locked(&app, false).await?;
+    }
     Ok(resp)
 }
 
 #[tauri::command]
 async fn assist_connect(
     state: State<'_, Arc<AppState>>,
-    app: AppHandle,
     partner_id: String,
     code: String,
 ) -> Result<AssistConnectActionResult, String> {
@@ -1861,7 +1928,7 @@ async fn assist_connect(
             .insert(target_dns.clone());
     }
 
-    let mut chosen_url: Option<String> = None;
+    let mut destination = None;
 
     for _ in 0..10 {
         if let Ok(raw) = state.fetch_status_raw(Duration::from_secs(2)).await {
@@ -1877,7 +1944,8 @@ async fn assist_connect(
                     let probe = probe_device(&state.http_client, peer, Duration::from_secs(2)).await;
                     if probe.reachable {
                         if let Some(u) = probe.url {
-                            chosen_url = Some(u);
+                            destination =
+                                Some((u, probe.sessions_known.then_some(probe.active_sessions)));
                             break;
                         }
                     }
@@ -1887,20 +1955,17 @@ async fn assist_connect(
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
 
-    let final_url = chosen_url.ok_or_else(|| {
+    let (url, active_sessions) = destination.ok_or_else(|| {
         format!(
             "已获临时授权（#{}），但目标「{}」暂不可达，请稍后重试或在「远程协助」中结束授权",
             conn.grant_id, target_label
         )
     })?;
 
-    let opened = state
-        .open_device_internal(&app, &final_url, Some(&format!("协助 · {target_label}")))
-        .await?;
-
+    // The UI must decide on occupied and unknown targets before opening a viewer.
     Ok(AssistConnectActionResult {
-        opened: opened.opened,
-        url: opened.url,
+        active_sessions,
+        url,
         grant_id: conn.grant_id,
         expires_at: conn.expires_at,
         target: conn.target,
@@ -2050,6 +2115,7 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
     {
         let state_boot = state.clone();
         tauri::async_runtime::spawn(async move {
+            let _host = state_boot.host_change.lock().await;
             let (login_server, host_enabled) = {
                 let cfg = state_boot.config.lock().unwrap();
                 (cfg.login_server.clone(), cfg.host_enabled)
@@ -2073,7 +2139,7 @@ fn spawn_background_tasks(app: AppHandle, state: Arc<AppState>) {
         });
     }
 
-    // 2. 3-second relay quota monitor (Direct Free, 200 MB DERP relay cap).
+    // 2. Local fallback meter. A server-managed node is enforced only by DERP.
     // Uses direct LocalAPI over Named Pipe / Unix Socket (zero subprocess spawns).
     {
         let state_mon = state.clone();
@@ -2227,7 +2293,9 @@ pub fn run() {
                 paths,
                 http_client,
                 config: Mutex::new(cfg),
-                account_session: Mutex::new(account_session),
+                account_session: Mutex::new(account::SessionStore::new(account_session)),
+                auth_change: tokio::sync::Mutex::new(()),
+                host_change: tokio::sync::Mutex::new(()),
                 quota: Mutex::new(quota),
                 host: Mutex::new(host),
                 daemon_child: Mutex::new(None),
