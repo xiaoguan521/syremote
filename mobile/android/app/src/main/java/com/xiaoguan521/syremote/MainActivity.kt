@@ -29,6 +29,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var pendingAfterVpnPermission: (() -> Unit)? = null
+    @Volatile
+    private var activeEnrollOpId: String = ""
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val pollExecutor = Executors.newSingleThreadExecutor()
 
@@ -185,8 +187,40 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun cancelPendingEnroll() {
+            activeEnrollOpId = ""
             runOnUiThread {
                 pendingAfterVpnPermission = null
+            }
+        }
+
+        @JavascriptInterface
+        fun enrollWithOp(opId: String, loginServer: String, authKey: String, hostname: String) {
+            val cleanOp = opId.trim()
+            if (cleanOp.isEmpty()) {
+                enroll(loginServer, authKey, hostname)
+                return
+            }
+            activeEnrollOpId = cleanOp
+            runOnUiThread {
+                if (activeEnrollOpId != cleanOp) return@runOnUiThread
+                ensureVpnPermissionAndRun {
+                    if (activeEnrollOpId != cleanOp) return@ensureVpnPermissionAndRun
+                    bgExecutor.execute {
+                        try {
+                            if (activeEnrollOpId != cleanOp) return@execute
+                            SyRemoteVpnService.awaitEngineBound(5000L)
+                            if (activeEnrollOpId != cleanOp) return@execute
+                            Syremotets.updateInterfaces(NetworkMonitor.buildInterfacesJson())
+                            Syremotets.enroll(loginServer, authKey, hostname)
+                            Syremotets.notifyVPNGranted()
+                            runOnUiThread {
+                                webView.evaluateJavascript("window.__syremoteRefresh && window.__syremoteRefresh()", null)
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "EnrollWithOp failed", e)
+                        }
+                    }
+                }
             }
         }
 

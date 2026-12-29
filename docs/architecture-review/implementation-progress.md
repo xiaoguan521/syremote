@@ -1,27 +1,24 @@
 # 整改实施进度跟踪
 
-更新时间：2026-12-29（含 `GEMINI_REVIEW.md` 复审修复）
+更新时间：2026-12-29（含 `GEMINI_REVIEW_2.md` 第二轮复审修复）
 
-## G01～G10 复审整改追踪表
+## A01～A07 & B01～B03 整改追踪表
 
-| 编号 | 级别 | 主题 | 状态 | 修改位置 | 回归测试 |
+| 编号 | 级别 | 主题 | 状态 | 修改位置 | 永久回归用例 |
 | --- | --- | --- | --- | --- | --- |
-| G01 | P0 | 删除失败后已移除设备被重新绑定、重试仍残留授权缓存 | 已修复 | `headscale/hscontrol/syremote/service.go`（`DeleteDevice` 同事务写入、无论更新行数均刷新授权缓存、`ensureProductBinding` 拒绝重绑已移除产品行） | `TestService_DeleteDeviceFailureAndRetryConsistency` |
-| G02 | P0 | Android 退出账号后旧 `/devices/enroll` 仍调用原生入网 | 已修复 | `syremote/mobile/shared-web/app.js`（响应后复核 `contextEpoch` + `loggedIn`、退出调 `cancelPendingEnroll()`）、`MainActivity.kt`（新增 `cancelPendingEnroll()`） | `G02: late /devices/enroll response after logout must not invoke Android enroll` |
-| G03 | P0 | 关闭接收协助批量撤销忽略错误、已关闭重试跳过同步 | 已修复 | `headscale/hscontrol/syremote/service.go`（`UpdateAssistConfig` 同事务保存+撤销、检查 `res.Error`、关闭分支无论之前状态均同步缓存并透传错误） | `TestService_UpdateAssistConfigDisableRetriesPolicySync` |
-| G04 | P0 | Host 停止失败恢复被控偏好、`stop()` 判断失真 | 已修复 | `syremote/src-tauri/src/core/host.rs`（`try_wait`/`kill`/`wait`、检查 `status.success()`、无子进程且缺 exe 返回 true）、`src-tauri/src/lib.rs`（关闭失败不再写回 `host_enabled = true` 或恢复托盘勾选） | `stop_without_child_or_exe_reports_stopped` + `cargo test --locked` |
-| G05 | P1 | 桌面连接在目标移除与确认弹窗期间使用旧地址 | 已修复 | `syremote/frontend/app.js`（`connectToDevice` 按 ID 找不到则停止，占用确认返回后二次校验目标存在与可达 URL） | `G05: connectToDevice stops when target was removed before click`、`G05: connectToDevice re-checks target after occupied confirmAction` |
-| G06 | P1 | Android 登录后 `accountDevices` 为空，设备管理不可用 | 已修复 | `syremote/mobile/shared-web/app.js`（`refreshAndroid` 登录后同步 `/devices` 填充 `accountDevices`） | `G06: Android refresh populates accountDevices from /devices API` |
-| G07 | P1 | 协助探测丢弃占用信息、失败不刷新授权、重复申请延期 | 已修复（基础语义） | `headscale/hscontrol/syremote/service.go`（`ConnectAssist` 复用有效授权不延长期限）；`mobile/go-tailscale/account.go`（透传 `activeSessions`）；`mobile/shared-web/app.js`（使用真实 `activeSessions`）；`frontend/app.js`（失败分支刷新授权列表） | `TestService_DeleteDeviceFailureAndRetryConsistency` + 契约测试 |
-| G08 | P1 | 过期授权过滤仅在重绘时生效、缺少/无效时间被算作有效 | 已修复 | `frontend/app.js` & `mobile/shared-web/app.js`（`getActiveAssistGrants` 排除缺失/无法解析期限，新增按最近到期时间触发的定时重绘与核对） | `G08: getActiveAssistGrants excludes grants with missing or unparseable expiresAt` |
-| G09 | P1 | 新绑定列表逐节点建档、缺归属与移除态复核 | 部分完成（读路径批量只读+复核） | `headscale/hscontrol/syremote/service.go`（`ListDevices` 批量查询绑定并校验 `AccountID` 与 `RemovedAt`，拒绝重绑已移除产品）；SQLite/PostgreSQL 唯一索引与换绑代次递增待后续专项迁移 | `TestService_DeleteDeviceFailureAndRetryConsistency` |
-| G10 | P1 | 构建 CI 未执行新增契约测试 | 已修复 | `package.json`（新增 `test:contracts`，接入 `test`/`check`）、`.github/workflows/{android,ios,macos,windows}.yml` | `npm run test:contracts`（17 / 17） |
+| A01 | P0 | Android 在不同身份设备上显示删除/重命名入口 | 已修复 | `mobile/shared-web/app.js`：`findVerifiedOwnedAccountDevice()` 严格校验 ID + 服务器 + 公钥/nodeKey；提交 DELETE/PATCH 前再次核对 | `A01: Android hides delete/rename when local node publicKey conflicts with account nodeKey` |
+| A02 | P0 | 桌面确认弹窗期间同 ID 替换成不同公钥的节点 | 已修复 | `frontend/app.js`：`connectToDevice` 确认前固定 `expectedPubKey` + `contextEpoch`，确认期纳入 `connectingIds`，返回后二次核对身份 | `A02: connectToDevice stops if same ID is replaced by a different node publicKey during confirmAction` |
+| A03 | P0 | 删除从未建档的节点失败，首次读列表又创建绑定 | 已修复 | `headscale/hscontrol/syremote/service.go`：`DeleteDevice` 通过现存绑定定位并写入已移除墓碑 `ProductDevice.RemovedAt`；`ListDevices` 预查已移除墓碑阻止建档 | `TestService_A03_DeleteUnboundNodeFailureNeverRebinds` |
+| A04 | P0 | 缓存重载失败后节点已删除，重试无法清除旧授权对 | 已修复 | `headscale/hscontrol/syremote/service.go`：`DeleteDevice` 先重载授权缓存，失败立即返回（不发旧快照/不删节点）；`NODE_NOT_FOUND` 重试也执行幂等缓存收尾 | `TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry` |
+| A05 | P0 | 批量查询判定归属不符，回退函数又返回同一绑定 | 已修复 | `headscale/hscontrol/syremote/service.go`：`AutoMigrate` 加部分唯一索引 `idx_syremote_active_node_binding`；`ListDevices` 冲突/失败进 `skipBindNodeIDs` 禁回退；`ensureProductBinding` 复核归属与移除态 | `TestService_A05_OwnershipConflictNeverReturnsBinding` |
+| A06 | P0 | 桌面旧账号的 `assist_get_self` 响应覆盖当前账号 | 已修复 | `frontend/app.js`：引入 `contextEpoch`、`assistSelfSeq` 与 `bumpDesktopContextEpoch()`，登录/退出递增并丢弃过期响应 | `A06: stale assist_get_self response from account A must not overwrite account B` |
+| A07 | P1 | iOS 协助探测丢弃 `activeSessions`，有人使用时取消仍打开 | 已修复（移动端）；桌面协助弹窗待原生确认 | `mobile/shared-web/app.js`：保留探测返回的 `pr.activeSessions` 真实值 | `A07: iOS assist probe preserves activeSessions and respects cancel confirmation` |
+| B01 | P1 | Android 取消只清掉待授权回调，后台排队仍可能入网 | 已修复（代码层，真机待验） | `MainActivity.kt`：新增 `enrollWithOp` 与 `@Volatile activeEnrollOpId`，权限回调与后台执行前二次核对；`mobile/shared-web/app.js` 接入 | 需真机/Android 编译验证 |
+| B02 | P0 | `stop_serve` 吞错误、开启失败无补偿、停止无超时 | 已修复（代码层，故障注入待验） | `src-tauri/src/lib.rs`：`stop_serve` 返回 `Result` 并透传失败；`assist_update_config` 本地启动失败时尽力补偿回退服务端开关；`host.rs` `stop()` 3s 有界等待 | `cargo test --locked --offline` |
+| B03 | - | R07 端到端会话终止回执、R09 换绑 UI/PostgreSQL、R10 三态通道与统一额度 | 保留待后续迭代 | 延续 `final-plan.md` 与 `GEMINI_REVIEW_2.md` 说明 | - |
 
-## R01～R13 总体状态
+## 总体状态分层
 
-- **已完成（本地代码+自动化验证通过）**：R01、R02、R03、R04、R05、R06、R08、R11、R12（已确认死状态）、R13。
-- **部分实现**：
-  - **R07 跨账号协助**：Headscale 已收窄 TCP 方向与端口（443/7443），但 UDP 仍为 `1..65535`，且 TailRemote 宿主尚未完成“授权 ID → 活动会话 → 终止回执”端到端联调。
-  - **R09 设备身份与换绑**：已具备 `ProductDevice`、`DeviceNodeBinding`、批量只读校验与防重绑；仍缺唯一索引约束、显式换绑流程与 PostgreSQL 迁移测试。
-  - **R10 额度与通道**：文案与动态限额已修；桌面 `core/tailscale.rs` 与 Android `bridge.go` 底层仍用 `bool` 表达 `isDirect`，尚未改为三态（direct/relay/unknown）。
-- **待真机验证**：Windows / macOS / Android / iOS 真机安装包、VPN 授权取消与切网、双会话撤销终止时延、PostgreSQL 迁移测试。
+- **代码已完成 + 自动化测试通过**：A01～A06、A07（iOS/共享页）、G01～G06、G08、G10、R01～R06、R08、R11～R13。
+- **代码已完成 + 待真机/故障注入验证**：B01（Android `enrollWithOp`）、B02（`stop_serve`/补偿/有界等待）、A07 桌面端直接协助占用确认。
+- **未交付架构范围**：R07（TailRemote 会话终止回执与 UDP 收窄）、R09（PostgreSQL 迁移与换绑 UI）、R10（Rust/Go 底层 `isDirect` 三态与单一额度执行源）。

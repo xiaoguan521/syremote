@@ -601,3 +601,128 @@ test('G06: Android refresh populates accountDevices from /devices API', async ()
   assert.equal(h.eval('state.accountDevices.length'), 1, 'Android refresh must populate accountDevices for owned device management');
 });
 
+test('A01: Android hides delete/rename when local node publicKey conflicts with account nodeKey', async () => {
+  let deleteCalls = 0;
+  let h;
+  const androidBridge = {
+    getDevicesJSON: () => JSON.stringify({
+      ok: true,
+      vpnActive: true,
+      status: { selfNode: { id: '42', publicKey: 'nodekey:self42', hostName: 'pixel' } },
+      devices: [{
+        id: '101',
+        publicKey: 'nodekey:AAA',
+        hostName: 'old',
+        dnsName: 'old.example.test',
+        online: true,
+        probe: { reachable: true, url: 'https://old.example.test' },
+      }],
+      config: { loginServer: 'https://ctrl.example.test' },
+    }),
+    accountApiAsync: (reqId, method, _serverUrl, apiPath) => {
+      if (method === 'DELETE') deleteCalls += 1;
+      if (apiPath === '/devices') {
+        queueMicrotask(() => {
+          h.window.__syremoteNativeResolve(reqId, true, {
+            ok: true,
+            status: 200,
+            data: {
+              devices: [{ id: 101, nodeKey: 'nodekey:BBB', hostname: 'other', dnsName: 'other.example.test', online: true }],
+            },
+          });
+        });
+        return;
+      }
+      queueMicrotask(() => h.window.__syremoteNativeResolve(reqId, true, { ok: true, status: 200, data: { grants: [] } }));
+    },
+  };
+
+  h = createHarness({
+    platform: 'android',
+    androidBridge,
+    initialStorage: {
+      'syremote-mobile-account-v1': JSON.stringify({
+        loggedIn: true,
+        serverUrl: 'https://ctrl.example.test',
+        token: 'tok-1',
+        username: 'alice',
+        plan: 'free',
+      }),
+    },
+  });
+
+  await flush();
+  h.eval(`openDetailSheet(state.devices[0])`);
+  assert.equal(h.getEl('detail-delete-btn').hidden, true, 'delete button must stay hidden on identity conflict');
+  assert.equal(h.getEl('detail-rename-btn').hidden, true, 'rename button must stay hidden on identity conflict');
+  h.eval(`confirmAction = async () => true`);
+  h.getEl('detail-delete-btn').click();
+  await flush();
+  assert.equal(deleteCalls, 0, 'DELETE must not be called on conflicting device identity');
+});
+
+test('A07: iOS assist probe preserves activeSessions and respects cancel confirmation', async () => {
+  let viewerCalls = 0;
+  let h;
+  h = createHarness({
+    platform: 'ios',
+    initialStorage: {
+      'syremote-mobile-account-v1': JSON.stringify({
+        loggedIn: true,
+        serverUrl: 'https://ctrl.example.test',
+        token: 'tok-1',
+        username: 'alice',
+        plan: 'free',
+      }),
+      'syremote-ios-helper-node-id': '42',
+    },
+    iosHandler: ({ id, action, payload }) => {
+      if (action === 'openRemoteViewer') {
+        viewerCalls += 1;
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, { opened: true }));
+        return;
+      }
+      if (action === 'probeHost') {
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {
+          reachable: true,
+          url: 'https://friend.example.test:7443',
+          activeSessions: 1,
+        }));
+        return;
+      }
+      if (action === 'syremoteApi' && payload.path === '/devices') {
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {
+          ok: true,
+          status: 200,
+          data: { devices: [{ id: 42, hostname: 'iphone', nodeKey: 'nodekey:42', online: true }] },
+        }));
+        return;
+      }
+      if (action === 'syremoteApi' && payload.path === '/assist/connect') {
+        queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, {
+          ok: true,
+          status: 200,
+          data: {
+            grantId: 77,
+            expiresAt: '2099-01-01T00:00:00Z',
+            target: { nodeId: 88, givenName: 'friend-pc', dnsName: 'friend.example.test', urls: ['https://friend.example.test:7443'] },
+          },
+        }));
+        return;
+      }
+      queueMicrotask(() => h.window.__syremoteNativeResolve(id, true, { ok: true, status: 200, data: { grants: [] } }));
+    },
+  });
+
+  await flush();
+  h.eval(`
+    confirmAction = async () => false;
+    state.assistTargetPartnerId = '123456789';
+  `);
+  h.getEl('mobile-assist-code-input').value = '654321';
+  h.getEl('assist-code-submit').click();
+  await flush();
+
+  assert.equal(viewerCalls, 0, 'canceling occupied confirmation must NOT open remote viewer on iOS assist');
+});
+

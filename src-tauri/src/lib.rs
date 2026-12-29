@@ -702,14 +702,30 @@ impl AppState {
         }
     }
 
-    async fn stop_serve(&self) {
+    async fn stop_serve(&self) -> Result<(), String> {
         let ports = self.config.lock().unwrap().serve_ports.clone();
+        let mut last_err = String::new();
         for port in ports {
             if let Ok(args) = build_serve_off_args(port) {
-                let _ = self.run_cli(args, Duration::from_secs(10)).await;
+                if let Err(err) = self.run_cli(args, Duration::from_secs(10)).await {
+                    last_err = err;
+                }
             }
         }
-        *self.last_serve_hint.lock().unwrap() = String::new();
+        if last_err.is_empty() {
+            *self.last_serve_hint.lock().unwrap() = String::new();
+            Ok(())
+        } else {
+            let first_line = last_err
+                .lines()
+                .last()
+                .unwrap_or(&last_err)
+                .trim()
+                .to_string();
+            let msg = format!("停止 HTTPS 转发（tailscale serve off）失败：{first_line}");
+            *self.last_serve_hint.lock().unwrap() = msg.clone();
+            Err(msg)
+        }
     }
 
     fn update_known_peer_hosts(&self, parsed: &TailscaleStatus) {
@@ -869,12 +885,19 @@ impl AppState {
             }
             self.ensure_serve().await;
         } else {
-            self.stop_serve().await;
+            let serve_err = self.stop_serve().await.err();
             let stop_ok = self.host.lock().unwrap().stop(true);
-            if !stop_ok {
-                // G04: Always preserve the user's OFF intent so restart never auto-re-enables host.
+            if !stop_ok || serve_err.is_some() {
+                // G04/B02: Always preserve the user's OFF intent so restart never auto-re-enables host.
                 let _ = app.emit("syremote:trigger-refresh", ());
-                return Err("已保存关闭意愿并停止发布，但远控进程停止未确认，请手动检查后台进程".to_string());
+                let mut parts = Vec::new();
+                if let Some(se) = serve_err {
+                    parts.push(se);
+                }
+                if !stop_ok {
+                    parts.push("远控进程停止未确认，请手动检查后台进程".to_string());
+                }
+                return Err(format!("已保存关闭意愿，但{}", parts.join("；")));
             }
         }
 
@@ -1676,8 +1699,8 @@ async fn assist_update_config(
 
     if assist_enabled == Some(true) {
         let host_on = state.config.lock().unwrap().host_enabled;
-        if !host_on {
-            state.toggle_host_internal(&app, true).await?;
+        let local_err = if !host_on {
+            state.toggle_host_internal(&app, true).await.err()
         } else {
             let host_res = state.start_host_attached();
             if !host_res.ok {
@@ -1686,9 +1709,30 @@ async fn assist_update_config(
                 } else {
                     host_res.reason
                 };
-                return Err(format!("已更新协助设置，但本机远控服务启动失败：{msg}"));
+                Some(format!("本机远控服务启动失败：{msg}"))
+            } else {
+                state.ensure_serve().await;
+                None
             }
-            state.ensure_serve().await;
+        };
+        if let Some(err_msg) = local_err {
+            // B02: Best-effort compensation — revert server-side assistEnabled back to false
+            // so the server does not advertise this device as ready when local host failed.
+            let comp_res = account::assist_update_config(
+                &state.http_client,
+                &sess,
+                node_id,
+                &node_key,
+                Some(false),
+                false,
+                None,
+            )
+            .await;
+            let comp_note = match comp_res {
+                Ok(_) => "已回退服务端接收协助开关",
+                Err(_) => "回退服务端接收协助开关失败，请手动关闭并重试",
+            };
+            return Err(format!("{err_msg}（{comp_note}）"));
         }
     } else if assist_enabled == Some(false) && close_host == Some(true) {
         let host_on = state.config.lock().unwrap().host_enabled;

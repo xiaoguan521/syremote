@@ -231,3 +231,62 @@ test('G08: getActiveAssistGrants excludes grants with missing or unparseable exp
   ]).length`);
   assert.equal(count, 1);
 });
+
+test('A02: connectToDevice stops if same ID is replaced by a different node publicKey during confirmAction', async () => {
+  const openedUrls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'open_device') openedUrls.push(args.rawUrl);
+    return { opened: true };
+  });
+  h.eval(`
+    state.devices = [{
+      id: 'n1',
+      publicKey: 'nodekey:AAA',
+      hostName: 'pc-a',
+      online: true,
+      probe: { reachable: true, url: 'https://pc-a.example.test:443', activeSessions: 1 },
+    }];
+    confirmAction = async () => {
+      state.devices = [{
+        id: 'n1',
+        publicKey: 'nodekey:BBB',
+        hostName: 'pc-b',
+        online: true,
+        probe: { reachable: true, url: 'https://pc-b.example.test:7443', activeSessions: 0 },
+      }];
+      return true;
+    };
+  `);
+  await h.eval(`connectToDevice(state.devices[0])`);
+  assert.equal(openedUrls.length, 0, 'must NOT open a different node substituted with the same ID during confirmation');
+});
+
+test('A06: stale assist_get_self response from account A must not overwrite account B', async () => {
+  let resolveA = null;
+  const h = createDesktopHarness((cmd) => {
+    if (cmd === 'assist_get_self') {
+      return new Promise((resolve) => { resolveA = resolve; });
+    }
+    return Promise.resolve({});
+  });
+
+  h.eval(`
+    state.account = { loggedIn: true, serverUrl: 'https://s.example.test', username: 'alice' };
+    state.assistSelf = { partnerId: '111111111', activeGrants: [] };
+  `);
+  const reqA = h.eval(`loadAssistSelf(true)`);
+  assert.equal(typeof resolveA, 'function', 'assist_get_self should be in flight');
+
+  // Switch context to account B.
+  h.eval(`
+    bumpDesktopContextEpoch();
+    state.account = { loggedIn: true, serverUrl: 'https://s.example.test', username: 'bob' };
+    state.assistSelf = { partnerId: '222222222', activeGrants: [] };
+  `);
+
+  resolveA({ partnerId: '111111111', assistEnabled: true, activeGrants: [] });
+  await reqA;
+
+  assert.equal(h.eval('state.account.username'), 'bob');
+  assert.equal(h.eval('state.assistSelf.partnerId'), '222222222', 'stale account A assistSelf must NOT overwrite account B');
+});

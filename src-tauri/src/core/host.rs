@@ -153,14 +153,25 @@ impl HostManager {
                 Ok(Some(_)) => {
                     stopped = true;
                 }
-                Ok(None) => {
-                    let kill_ok = child.kill().is_ok();
-                    let wait_ok = child.wait().is_ok();
-                    stopped = kill_ok && wait_ok;
-                }
-                Err(_) => {
+                Ok(None) | Err(_) => {
                     let _ = child.kill();
-                    stopped = child.wait().is_ok();
+                    // Bounded wait (up to 3s) so an unresponsive child cannot freeze the UI/command thread.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                    loop {
+                        match child.try_wait() {
+                            Ok(Some(_)) => {
+                                stopped = true;
+                                break;
+                            }
+                            Ok(None) if std::time::Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                            _ => {
+                                stopped = false;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }

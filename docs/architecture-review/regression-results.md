@@ -1,22 +1,22 @@
 # 回归验证结果
 
-更新时间：2026-12-29（`GEMINI_REVIEW.md` 复审修复后）
+更新时间：2026-12-29（`GEMINI_REVIEW_2.md` 第二轮复审修复后）
 
 ## 自动化验证结果
 
 | 仓库 / 范围 | 命令 | 结果 | 说明 |
 | --- | --- | --- | --- |
 | SyRemote JS 语法 | `node --check frontend/app.js && node --check mobile/shared-web/app.js` | 通过 | 桌面与移动共享 JS |
-| SyRemote 契约测试 | `npm run test:contracts` | **通过（17 / 17）** | 桌面 7 项 + 移动 10 项，覆盖 R01～R06、R08、R10、R11、G02、G05、G06、G08 |
-| SyRemote Rust 锁定测试 | `cargo test --locked --manifest-path src-tauri/Cargo.toml` | **通过（27 / 27）** | 含新增 `stop_without_child_or_exe_reports_stopped` |
-| Headscale 产品与额度测试 | `go test -mod=readonly -count=1 ./hscontrol/syremote ./hscontrol/derp/quota` | **通过** | `syremote` 3.118s、`derp/quota` 2.307s（含新增 G01/G03/G07/G09 回归） |
-| Headscale 策略测试 | `go test -mod=readonly -count=1 ./hscontrol/state -run TestAssistPolicyOverlay` | **通过** | 0.713s（定向 TCP 443/7443 + UDP） |
-| TailRemote Node 测试 | `node --test tests/*.test.mjs` | 通过（55 / 55） | 上轮结果，本轮未改动该仓库 |
+| SyRemote 契约测试 | `npm run test:contracts` | **通过（21 / 21）** | 桌面 9 项 + 移动 12 项，新增 A01、A02、A06、A07 永久回归 |
+| SyRemote Rust 锁定测试 | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml` | **通过** | 含 B02 `stop_serve` / 补偿 / 有界等待改动 |
+| Headscale 产品与额度 | `go test -mod=readonly -count=1 ./hscontrol/syremote ./hscontrol/derp/quota` | **通过** | `syremote` 1.344s、`derp/quota` 0.505s（含 A03/A04/A05 回归） |
+| Headscale 策略测试 | `go test -mod=readonly -count=1 ./hscontrol/state -run TestAssistPolicyOverlay` | **通过** | 0.713s |
+| TailRemote Node 测试 | `node --test tests/*.test.mjs` | 通过（55 / 55） | 未改动 |
 
-## 未验证范围与残留风险
+## 未验证范围与限制
 
-1. **R07 跨账号协助端到端断开**：TailRemote 未改造，授权 ID → 活动会话 → 终止回执未联调；UDP 仍为 `1..65535`。
-2. **R09 数据库唯一索引与 PostgreSQL**：尚未添加有效绑定唯一索引与换绑代次递增逻辑；本机无 `postgres` 服务端二进制，无法运行 PostgreSQL 迁移测试。
-3. **R10 底层三态通道**：桌面 `core/tailscale.rs` 与 Android `bridge.go` 仍用 `bool` 表达直连。
-4. **四端真机验收**：未在真实 Windows / macOS / Android / iOS 设备验证 VPN 授权、切网、媒体会话、外部浏览器窗口关闭及像素渲染。
-5. **未推送远端**：按 `GEMINI_REVIEW.md` 要求，本轮所有修改仅保留在本地，未执行 `git push`。
+1. **Android 原生 `enrollWithOp`（B01）**：需在 Android 构建环境与真机验证权限拒绝、后台排队取消、重复点击。
+2. **桌面端原生进程与 `stop_serve` 故障注入（B02）**：未在真实进程上模拟 `kill` 超时与 `tailscale serve off` 非零退出。
+3. **PostgreSQL 部分唯一索引与迁移**：本机无 `postgres` 服务端二进制，未在 PostgreSQL 上实测 `idx_syremote_active_node_binding`。
+4. **R07 / R10 延续项**：TailRemote 端到端会话终止回执、UDP 范围收窄、Rust/Go 底层三态通道与统一额度执行源仍待后续迭代。
+5. **未推送远端**：本轮修改保留在本地。

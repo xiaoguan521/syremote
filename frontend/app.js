@@ -54,7 +54,19 @@ const state = {
   editAuthServer: false,
   hostHealthy: false,
   serveHint: '',
+  contextEpoch: 1,
+  assistSelfSeq: 0,
 };
+
+function bumpDesktopContextEpoch() {
+  state.contextEpoch += 1;
+  state.assistSelfSeq += 1;
+  if (typeof desktopAssistExpiryTimer !== 'undefined' && desktopAssistExpiryTimer) {
+    clearTimeout(desktopAssistExpiryTimer);
+    desktopAssistExpiryTimer = null;
+  }
+  return state.contextEpoch;
+}
 
 function isProEnabled() {
   return Boolean(state.account && state.account.loggedIn && state.account.plan === 'pro');
@@ -465,7 +477,7 @@ function applyProVisibility() {
 
 // --- Connect Action ---
 async function connectToDevice(device) {
-  // G05: Always resolve bound devices from latest state.devices; stop if removed.
+  // G05/A02: Resolve bound devices from latest state.devices and lock identity across confirmation.
   const hasId = Boolean(device && device.id !== undefined && device.id !== null && String(device.id) !== '');
   const resolveLatest = () => {
     if (!hasId) return device;
@@ -484,25 +496,37 @@ async function connectToDevice(device) {
   const key = latest.id || latest.probe.url;
   if (state.connectingIds.has(key)) return;
 
+  const expectedEpoch = state.contextEpoch;
+  const expectedPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
   const sess = getDeviceSessionInfo(latest);
-  if (sess.isOccupied) {
-    const devName = latest.hostName || '这台电脑';
-    const desc = sess.label === '有人使用'
-      ? `其他设备正在控制 ${devName}。继续连接可能会共享画面和键鼠操作。`
-      : `检测到 ${devName} 当前存在远控会话。继续连接可能会共享画面和键鼠操作。`;
-    const ok = await confirmAction('这台电脑有人在用', desc, '继续连接', '取消', false);
-    if (!ok) return;
-    // Re-check target existence and latest reachable URL after dialog wait.
-    latest = resolveLatest();
-    if (!latest || !isDeviceControllable(latest)) {
-      showToast('目标状态已变化，已取消连接');
-      return;
-    }
-  }
 
   state.connectingIds.add(key);
   renderDevicesList(true);
   try {
+    if (sess.isOccupied) {
+      const devName = latest.hostName || '这台电脑';
+      const desc = sess.label === '有人使用'
+        ? `其他设备正在控制 ${devName}。继续连接可能会共享画面和键鼠操作。`
+        : `检测到 ${devName} 当前存在远控会话。继续连接可能会共享画面和键鼠操作。`;
+      const ok = await confirmAction('这台电脑有人在用', desc, '继续连接', '取消', false);
+      if (!ok) return;
+      if (state.contextEpoch !== expectedEpoch) {
+        showToast('账号上下文已变化，已取消连接');
+        return;
+      }
+      // Re-check target existence, identity, and latest reachable URL after dialog wait.
+      latest = resolveLatest();
+      if (!latest || !isDeviceControllable(latest)) {
+        showToast('目标状态已变化，已取消连接');
+        return;
+      }
+      const latestPubKey = String(latest.publicKey || latest.nodeKey || '').trim().toLowerCase();
+      if (expectedPubKey && latestPubKey !== expectedPubKey) {
+        showToast('目标设备身份已变化，已取消连接');
+        return;
+      }
+    }
+
     await invoke('open_device', {
       rawUrl: latest.probe.url,
       title: latest.hostName || '远程桌面',
@@ -1226,10 +1250,18 @@ function renderAssistView() {
 
 async function loadAssistSelf(silent = false) {
   if (!state.account || !state.account.loggedIn) return;
+  const epoch = state.contextEpoch;
+  const seq = (state.assistSelfSeq += 1);
   try {
-    state.assistSelf = await invoke('assist_get_self');
+    const res = await invoke('assist_get_self');
+    // A06: Discard stale or out-of-order responses after account switch/logout.
+    if (epoch !== state.contextEpoch || seq !== state.assistSelfSeq || !state.account || !state.account.loggedIn) {
+      return;
+    }
+    state.assistSelf = res;
     renderAssistView();
   } catch (err) {
+    if (epoch !== state.contextEpoch || seq !== state.assistSelfSeq) return;
     if (!silent) showToast(`读取协助状态失败: ${stripErrorPrefix(err)}`);
   }
 }
@@ -1519,7 +1551,10 @@ function setupEvents() {
       const res = state.authMode === 'register'
         ? await invoke('account_register', { serverUrl, username, password, displayName, inviteCode, autoEnroll: true })
         : await invoke('account_login', { serverUrl, username, password, autoEnroll: true });
+      bumpDesktopContextEpoch();
       state.account = res.session;
+      state.assistSelf = null;
+      state.accountDevices = [];
       $('auth-password-input').value = '';
       authDialog.close();
       renderAccountUI();
@@ -1563,6 +1598,7 @@ function setupEvents() {
     if (!ok) return;
     try {
       await invoke('account_logout', { disconnectNetwork: true });
+      bumpDesktopContextEpoch();
       state.account = { loggedIn: false };
       state.accountDevices = [];
       state.assistSelf = null;
