@@ -102,6 +102,14 @@ pub fn trim_dns_name(name: &str) -> String {
     name.trim().trim_end_matches('.').to_string()
 }
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct RawStatus {
@@ -109,11 +117,11 @@ struct RawStatus {
     backend_state: String,
     #[serde(rename = "Self")]
     self_node: Option<RawNode>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     peer: HashMap<String, RawNode>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cert_domains: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     health: Vec<String>,
 }
 
@@ -134,7 +142,7 @@ struct RawNode {
     online: bool,
     #[serde(default)]
     active: bool,
-    #[serde(rename = "TailscaleIPs", default)]
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_as_default")]
     tailscale_ips: Vec<String>,
     #[serde(default)]
     relay: String,
@@ -884,6 +892,31 @@ mod tests {
         let redacted_plain = redact_sensitive_text(raw_plain);
         assert!(!redacted_plain.contains("supersecret"));
         assert!(redacted_plain.contains("?key=***&foo=bar"));
+    }
+
+    #[test]
+    fn parses_status_with_null_peer_and_null_slices() {
+        let json = r#"{
+            "BackendState": "Running",
+            "Self": {
+                "ID": "n1",
+                "PublicKey": "nodekey:self",
+                "HostName": "my-pc",
+                "DNSName": "my-pc.example.ts.net.",
+                "OS": "windows",
+                "Online": true,
+                "TailscaleIPs": null
+            },
+            "Peer": null,
+            "CertDomains": null,
+            "Health": null
+        }"#;
+        let status = parse_status(json).unwrap();
+        assert_eq!(status.backend_state, "Running");
+        assert!(status.peers.is_empty());
+        assert!(status.cert_domains.is_empty());
+        assert!(status.health.is_empty());
+        assert_eq!(status.self_node.unwrap().id, "n1");
     }
 
     #[test]

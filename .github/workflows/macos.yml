@@ -48,21 +48,32 @@ jobs:
         run: bash scripts/fetch-vendor-macos.sh
       - name: Install Tauri CLI
         run: npm ci --no-audit --no-fund
-      - name: Build Tauri macOS arm64 .app and .dmg (unsigned)
-        run: npx tauri build --target aarch64-apple-darwin --bundles dmg,app
-      - name: Stage macOS DMG, app.zip, and SHA256SUMS-macos.txt
+      - name: Build Tauri macOS arm64 .app (unsigned)
+        run: npx tauri build --target aarch64-apple-darwin --bundles app
+      - name: Ad-hoc sign app bundle and package DMG / ZIP
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           mkdir -p dist
           BUNDLE_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle"
 
-          DMG_SRC=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
           APP_SRC=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)
-          test -n "$DMG_SRC"
           test -n "$APP_SRC"
 
-          cp "$DMG_SRC" "dist/SyRemote-${VERSION}-macos-arm64.dmg"
+          # Ad-hoc sign embedded binaries and outer bundle so Apple Silicon arm64
+          # accepts the Mach-O signatures after removing quarantine xattr.
+          codesign --force --deep --sign - --timestamp=none "$APP_SRC"
+          codesign --verify --deep --strict --verbose=2 "$APP_SRC"
+
+          DMG_STAGE=$(mktemp -d)
+          trap 'rm -rf "$DMG_STAGE"' EXIT
+          ditto "$APP_SRC" "$DMG_STAGE/SyRemote.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create -volname "SyRemote" \
+            -srcfolder "$DMG_STAGE" \
+            -ov -format UDZO \
+            "dist/SyRemote-${VERSION}-macos-arm64.dmg"
+
           ditto -c -k --sequesterRsrc --keepParent "$APP_SRC" "dist/SyRemote-${VERSION}-macos-arm64.app.zip"
 
           (
