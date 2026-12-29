@@ -24,9 +24,14 @@ unset ANDROID_KEYSTORE_BASE64
   --out "$tmp/signed.apk" "$input"
 unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD
 "$tools/apksigner" verify --min-sdk-version 23 --verbose --print-certs "$tmp/signed.apk" > "$tmp/check"
-cat "$tmp/check"
+grep -E '^(Verifies|Verified using|Number of signers:)|certificate SHA-256 digest:' "$tmp/check"
 grep -Fxq "Number of signers: 1" "$tmp/check"
-grep -Fxq "Signer #1 certificate SHA-256 digest: $expected" "$tmp/check"
+# SDK versions use different signer labels. Require one unique pinned digest.
+actual=$(awk '/certificate SHA-256 digest:/ {print $NF}' "$tmp/check" | sort -u)
+if [[ "$actual" != "$expected" ]]; then
+  echo "Unexpected Android release certificate" >&2
+  exit 1
+fi
 for scheme in 1 2 3; do
   grep -Eq "^Verified using v$scheme scheme .*: true$" "$tmp/check"
 done
