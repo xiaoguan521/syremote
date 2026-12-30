@@ -760,6 +760,17 @@ impl AppState {
 
     async fn enforce_relay_quota_expiry(&self, app: &AppHandle) {
         let _host = self.host_change.lock().await;
+        if self
+            .account_session
+            .lock()
+            .unwrap()
+            .snapshot()
+            .1
+            .as_ref()
+            .is_some_and(|s| s.plan.eq_ignore_ascii_case("pro"))
+        {
+            return;
+        }
         if !self.quota.lock().unwrap().snapshot().expired {
             return;
         }

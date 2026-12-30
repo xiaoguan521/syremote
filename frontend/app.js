@@ -1011,20 +1011,22 @@ function renderQuota(quota) {
   if (!quota || typeof quota !== 'object') return;
   const server = quota.serverManaged;
   const reported = quota.serverStatus;
-  const exempt = server && reported && !reported.metered;
-  const unavailable = server && !reported;
-  const blocked = server && reported?.metered && reported.blocked;
+  const proExempt = isProEnabled();
+  const exempt = proExempt || (server && reported && !reported.metered);
+  const unavailable = !proExempt && server && !reported;
+  const blocked = !proExempt && server && reported?.metered && reported.blocked;
+  const expired = !proExempt && Boolean(quota.expired);
   const usedStr = formatBytes(quota.relayBytesUsed);
   const limitStr = formatBytes(quota.limitBytes);
   const directStr = formatBytes(quota.directBytesUsed);
   const pct = Math.min(100, Math.max(0, Number(quota.percent) || 0));
-  const sev = quota.expired || pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : '';
+  const sev = expired || pct >= 90 ? ' danger' : pct >= 75 ? ' warn' : '';
 
-  $('quota-expired-alert').classList.toggle('hidden', !quota.expired);
-  if (quota.expired) {
+  $('quota-expired-alert').classList.toggle('hidden', !expired);
+  if (expired) {
     $('quota-expired-msg').textContent = `本机中转额度已用完（${limitStr}）。`;
   }
-  $('quota-used-label').textContent = unavailable ? '服务端用量待同步' : exempt ? '服务端豁免' :
+  $('quota-used-label').textContent = unavailable ? '服务端用量待同步' : exempt ? (proExempt && !(server && reported && !reported.metered) ? 'Pro 豁免' : '服务端豁免') :
     `${usedStr} / ${limitStr} · ${server ? '服务端' : '本机估算'}`;
   $('quota-percent-label').textContent = `${pct}%`;
   $('quota-direct-label').textContent = directStr;
