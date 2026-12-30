@@ -991,6 +991,14 @@ test('Android cold start asks for consent before enrollment, denial waits for ma
   h.window.__syremoteNativeResolve(consent, true, true);
   await flush();
   assert.deepEqual(calls.slice(2,5), ['prepare','/devices/enroll','start']);
+  await h.eval('autoEnrollAndroid()');
+  assert.equal(calls.filter(c => c === '/devices/enroll').length, 1);
+  assert.match(h.getEl('vpn-diagnostics').textContent, /等待节点上线/);
+  assert.doesNotMatch(h.getEl('vpn-diagnostics').textContent, /ctrl.example|test|mock/);
+  bridge.getDevicesJSON = () => JSON.stringify({ok:true,vpnActive:true,status:{backendState:'Running'}});
+  await h.eval('refresh(true)');
+  assert.equal(h.eval('state.vpnPending'), false);
+  assert.match(h.getEl('vpn-diagnostics').textContent, /虚拟网卡已建立/);
   assert.equal(h.getEl('btn-vpn-toggle').disabled, false);
 });
 

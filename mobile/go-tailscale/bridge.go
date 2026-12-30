@@ -400,6 +400,7 @@ func Enroll(loginServer string, authKey string, hostname string) error {
 	cleanHost := strings.TrimSpace(hostname)
 
 	prefs.ControlURL = cleanServer
+	prefs.LoggedOut = false
 	prefs.WantRunning = true
 	prefs.CorpDNS = true
 	prefs.RouteAll = true
@@ -416,10 +417,15 @@ func Enroll(loginServer string, authKey string, hostname string) error {
 	rt.quotaTripped = false
 	rt.mu.Unlock()
 
-	return lb.Start(ipn.Options{
-		UpdatePrefs: prefs,
-		AuthKey:     cleanKey,
-	})
+	if err := lb.Start(ipn.Options{UpdatePrefs: prefs, AuthKey: cleanKey}); err != nil {
+		return err
+	}
+	// Start installs the control client but does not log in a fresh profile.
+	// As in tsnet, drive the first login with the supplied pre-auth key.
+	if lb.State() == ipn.NeedsLogin {
+		return lb.StartLoginInteractive(context.Background())
+	}
+	return nil
 }
 
 // Connect sets WantRunning to true for an already enrolled profile.

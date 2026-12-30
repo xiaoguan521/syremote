@@ -91,6 +91,9 @@ const state = {
   syncError: '',
   resumeVpn: false,
   vpnBusy: false,
+  vpnPending: false,
+  vpnBackend: '',
+  vpnEvents: [],
   refreshing: false,
   offlineOpen: false,
   selectedDevice: null,
@@ -239,6 +242,10 @@ function getAndroidHelperIdentity() {
 }
 
 function bumpContextEpoch() {
+  state.vpnPending = false;
+  state.vpnBackend = '';
+  state.vpnEvents = [];
+  $('vpn-diagnostics').textContent = '';
   state.vpnError = state.syncError = '';
   state.resumeVpn = false;
   state.contextEpoch += 1;
@@ -721,12 +728,18 @@ function renderDevices() {
       btn.textContent = '登录';
       btn.addEventListener('click', () => switchTab('tab-me', 'account'));
     } else if (platform === 'android' && state.account.loggedIn && !state.vpnRunning) {
-      h.textContent = state.vpnBusy ? '正在申请 VPN 并接入...' : '本机尚未接入网络';
+      const waiting = state.vpnPending || ['Starting', 'NeedsMachineAuth'].includes(state.vpnBackend);
+      h.textContent = state.vpnBackend === 'NeedsMachineAuth' ? '等待管理员审批' :
+        state.vpnBusy || waiting ? '正在接入网络…' : '本机尚未接入网络';
       p.textContent = state.vpnError || state.syncError || '请允许系统建立 VPN 连接。已授权时系统会直接连接。';
       btn.className = 'btn btn-primary btn-sm';
       btn.textContent = state.vpnBusy ? '接入中...' : (state.resumeVpn ? '恢复 VPN 连接' : '授权并接入网络');
+      if (waiting) {
+        p.textContent = state.vpnError || '请在「我的」中查看本机网络诊断。';
+        btn.textContent = '重新检测';
+      }
       btn.disabled = Boolean(state.vpnBusy);
-      btn.addEventListener('click', () => state.resumeVpn ? $('btn-vpn-toggle').click() : autoEnrollAndroid());
+      btn.addEventListener('click', () => waiting ? refresh(true) : state.resumeVpn ? $('btn-vpn-toggle').click() : autoEnrollAndroid());
     } else if (state.syncError) {
       h.textContent = '设备同步失败';
       p.textContent = state.syncError;
@@ -767,10 +780,46 @@ function renderDevices() {
   container.replaceChildren(...nodes);
 }
 
+// Only fixed stage names are recorded. Never log credentials, URLs or native errors.
+function vpnStage(message) {
+  if (state.vpnEvents[state.vpnEvents.length - 1]?.message === message) return;
+  state.vpnEvents.push({time: new Date().toLocaleTimeString(), message});
+  state.vpnEvents = state.vpnEvents.slice(-12);
+  $('vpn-diagnostics').textContent = state.vpnEvents.map(e => e.time + '  ' + e.message).join('\n');
+}
+
+function watchVpnStartup(epoch) {
+  if (epoch !== state.contextEpoch) return;
+  const token = {};
+  state.vpnPending = token;
+  vpnStage('已提交接入请求，等待节点上线');
+  setTimeout(() => {
+    if (state.vpnPending !== token || epoch !== state.contextEpoch) return;
+    state.vpnPending = false;
+    state.vpnError = state.vpnBackend === 'Starting'
+      ? '节点仍在启动，请检查网络诊断，或暂停连接后重新连接。'
+      : '接入超时，请查看网络诊断后重试。';
+    vpnStage('等待接入超时');
+    renderDevices();
+  }, 25000);
+  const check = async () => {
+    if (state.vpnPending !== token || epoch !== state.contextEpoch) return;
+    await refresh(false);
+    if (state.vpnPending !== token || epoch !== state.contextEpoch) return;
+    setTimeout(check, 2500);
+  };
+  void check();
+}
+
 async function autoEnrollAndroid() {
   if (platform !== 'android' || !state.account.loggedIn || state.account.mustChangePassword) return;
   const enrollBtn = $('btn-mobile-account-enroll');
   if (state.vpnBusy || enrollBtn?.disabled) return;
+  if (state.vpnPending || state.vpnBackend === 'NeedsMachineAuth' || state.vpnBackend === 'Starting') {
+    showToast('正在等待节点上线或审批，已重新检测');
+    return refresh(false);
+  }
+  if (state.vpnRunning && state.vpnBackend === 'Running') return refresh(false);
   const epoch = state.contextEpoch;
   state.vpnBusy = true;
   state.vpnError = '';
@@ -781,25 +830,27 @@ async function autoEnrollAndroid() {
   try {
     if (typeof window.SyRemoteAndroid.prepareVpnWithOp === 'function') {
       try { localStorage.setItem(VPN_OFFERED_KEY, '1'); } catch { /* storage disabled */ }
+      vpnStage('请求系统 VPN 授权');
       await callAndroidAsync('prepareVpnWithOp');
       if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
+      vpnStage('VPN 已授权');
     }
+    vpnStage('请求入网凭据');
     const res = await callSyRemoteAPI('POST', '/devices/enroll');
     // G02: Discard stale enroll credentials if user logged out or switched context.
     if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
     if (!res || !res.loginServer || !res.authKey) {
       throw new Error('服务器未返回有效的入网凭据');
     }
+    vpnStage('已取得入网凭据，启动 VPN');
     showToast('正在启动本机 VPN…');
     await callAndroidAsync('enrollWithOp', res.loginServer, res.authKey, '');
     if (epoch === state.contextEpoch && state.account.loggedIn) {
-      await refresh(true);
-      if (epoch === state.contextEpoch && !state.vpnRunning) setTimeout(() => {
-        if (epoch === state.contextEpoch) refresh(false);
-      }, 1800);
+      watchVpnStartup(epoch);
     }
   } catch (err) {
     if (epoch !== state.contextEpoch || !state.account.loggedIn) return;
+    vpnStage('接入请求失败或已取消');
     state.vpnError = err.message || '接入失败，请重试';
     $('status-text').textContent = '未接入';
     $('status-dot').className = 'status-dot dot-red';
@@ -901,6 +952,11 @@ async function refreshAndroid(epoch = state.contextEpoch) {
   state.vpnRunning = Boolean(res.ok && res.vpnActive);
   state.resumeVpn = Boolean(res.ok && !res.vpnActive);
   const backend = res.status?.backendState;
+  state.vpnBackend = backend || '';
+  const phase = ({NeedsLogin:'等待节点登录', Starting:'节点启动中', NeedsMachineAuth:'等待管理员审批',
+    Running:'节点已上线', Stopped:'已暂停', NoState:'尚未初始化'})[backend] || '状态未知';
+  vpnStage(phase + (res.vpnActive ? ' · 虚拟网卡已建立' : ' · 暂无虚拟网卡'));
+  if (state.vpnRunning || backend === 'NeedsMachineAuth') state.vpnPending = false;
   if (state.account.loggedIn && !state.vpnBusy && !res.vpnActive && !res.error &&
       ['NoState', 'NeedsLogin'].includes(backend) && !res.status?.selfNode?.id &&
       typeof window.SyRemoteAndroid.prepareVpnWithOp === 'function') {
@@ -1370,6 +1426,7 @@ function setupEvents() {
   // P0 Fix: VPN toggle uses real state (never button text)
   $('btn-vpn-toggle').addEventListener('click', async () => {
     if (platform !== 'android' || state.vpnBusy) return;
+    if (state.vpnPending) return showToast('正在接入，请稍候');
     state.vpnBusy = true;
     $('btn-vpn-toggle').disabled = true;
     $('btn-vpn-toggle').textContent = '处理中...';
@@ -1396,6 +1453,7 @@ function setupEvents() {
     if (platform !== 'android') return;
     const ok = await confirmAction('暂停连接？', '保留认证状态，随时可重新连接。', '暂停', '取消', false);
     if (!ok) return;
+    state.vpnPending = false;
     window.SyRemoteAndroid.disconnect();
     setTimeout(() => refresh(true), 800);
   });
@@ -1404,6 +1462,7 @@ function setupEvents() {
     if (platform !== 'android') return;
     const ok = await confirmAction('退出网络？', '将清除本机入网凭据，下次需重新登录或使用邀请链接。', '退出网络', '取消', true);
     if (!ok) return;
+    state.vpnPending = false;
     window.SyRemoteAndroid.logout();
     setTimeout(() => refresh(true), 800);
   });
@@ -1436,15 +1495,19 @@ function setupEvents() {
   });
   $('btn-enroll').addEventListener('click', async () => {
     if (platform !== 'android') return;
+    if (state.vpnBusy || state.vpnPending) return showToast('请等待当前接入完成');
     const server = $('input-login-server').value.trim();
     const key = $('input-auth-key').value.trim();
     const host = $('input-hostname').value.trim();
     if (!key) { $('enroll-feedback').textContent = '请填写预授权 Key 或邀请链接'; return; }
+    const epoch = state.contextEpoch;
+    state.vpnBusy = true;
     try {
       await callAndroidAsync('enrollWithOp', server, key, host);
       $('input-auth-key').value = '';
-      refresh(true);
+      watchVpnStartup(epoch);
     } catch (err) { showToast(err.message); }
+    finally { state.vpnBusy = false; }
   });
 
   // Legacy Headscale API Key Sync (iOS) — preserves existing configs while honoring explicit disable/logout
