@@ -604,3 +604,51 @@ test('macOS daemon failure replaces the cached zero-peer state and clears on rec
   h.eval(`state.networkIssue=''; state.status={backendState:'Running'}; renderDevicesList()`);
   assert.match(title(), /没有可连接/);
 });
+
+test('本机访问可改显示名，保存时携带已核验的本机绑定', async () => {
+  let saved;
+  const h = createDesktopHarness(async (cmd, args) => {
+    if (cmd === 'account_rename_device') saved = args;
+    if (cmd === 'account_list_devices') return [
+      { id:11, nodeKey:'A', deviceId:'d', bindingGeneration:1, displayName:'办公电脑' }
+    ];
+  });
+  setupDeviceActions(h);
+  h.eval("state.status={selfNode:state.detailDevice};renderAccessView()");
+  const btn = h.getEl('btn-rename-self');
+  assert.equal(btn.hidden, false);
+  btn.listeners.get('click')[0]();
+  h.getEl('input-rename-device').value = '办公电脑';
+  await h.getEl('rename-device-save-btn').listeners.get('click')[0]();
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), {
+    nodeId:11, binding:{ nodeKey:'A', deviceId:'d', bindingGeneration:1 }, name:'办公电脑'
+  });
+  assert.equal(h.getEl('access-self-name').textContent, '办公电脑');
+  h.eval("state.status.selfNode.publicKey='B';renderAccessView()");
+  assert.equal(btn.hidden, true);
+  assert.equal(h.getEl('access-self-name').textContent, 'test');
+});
+
+test('同账号电脑探测失败或尚未同步时保留列表项，仅可达节点能连接', () => {
+  const h = createDesktopHarness(async () => {});
+  setupDeviceActions(h);
+  h.eval(`
+    state.status={backendState:'Running',selfNode:{id:'5'}};
+    Object.assign(state.accountDevices[0],{displayName:'工作站',online:true,os:'windows'});
+    state.devices=[{id:'11',publicKey:'A',hostName:'office-pc',online:true,os:'windows',
+      probe:{reachable:false,failure:'超时'}}];
+    openDeviceDetail(visibleComputers(false)[0]);
+  `);
+  assert.equal(h.getEl('detail-remote').textContent, '超时');
+  assert.equal(h.eval('visibleComputers(false)[0].hostName'), '工作站');
+  assert.equal(h.eval('isDeviceControllable(visibleComputers(false)[0])'), false);
+  h.eval("state.devices[0].probe={reachable:true,url:'https://office-pc-2.test'}");
+  assert.equal(h.eval('visibleComputers(false)[0].probe.url'), 'https://office-pc-2.test');
+  assert.equal(h.eval('state.devices[0].hostName'), 'office-pc');
+  h.eval('state.devices=[]');
+  assert.equal(h.eval('visibleComputers(false)[0].directoryOnly'), true);
+  assert.equal(h.eval('managementTarget(detailSnapshot(visibleComputers(false)[0]))'), null);
+  assert.equal(h.eval('isDeviceControllable(visibleComputers(false)[0])'), false);
+  h.eval("state.status.selfNode.id='11'");
+  assert.equal(h.eval('visibleComputers(false).length'), 0);
+});

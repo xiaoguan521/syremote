@@ -119,6 +119,10 @@ pub struct EnrollKeyResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AccountDeviceInfo {
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
     pub pending_removal: Option<DeviceExpectation>,
     #[serde(default)]
     pub quota_source: String,
@@ -502,7 +506,7 @@ pub async fn rename_device(
     let resp = client
         .patch(format!("{base}/syremote/api/devices/{node_id}"))
         .bearer_auth(&session.token)
-        .json(&serde_json::json!({ "name": new_name.trim(), "binding":binding }))
+        .json(&serde_json::json!({ "displayName": new_name.trim(), "binding":binding }))
         .send()
         .await
         .map_err(|e| format!("重命名设备失败: {e}"))?;

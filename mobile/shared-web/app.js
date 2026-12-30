@@ -697,7 +697,12 @@ function renderDevices() {
   const controllable = state.devices.filter(isDeviceControllable);
   $('online-summary-text').textContent = `${controllable.length} 台可连接`;
 
-  const base = showAll ? state.devices : state.devices.filter((d) => isDeviceControllable(d) || d.manualSaved);
+  const base = state.devices.flatMap(d => {
+    const owned = findVerifiedOwnedAccountDevice(d);
+    const computer = owned && !owned.pendingRemoval && /^(windows|darwin|macos|linux)$/i.test(d.os || owned.os);
+    if (!showAll && !computer && !isDeviceControllable(d) && !d.manualSaved) return [];
+    return [owned?.displayName ? { ...d, hostName: owned.displayName } : d];
+  });
   const filtered = base.filter((d) => {
     if (!query) return true;
     return (
@@ -1019,6 +1024,7 @@ async function refreshAndroid(epoch = state.contextEpoch) {
     } catch (err) {
       if (epoch !== state.contextEpoch) return;
       state.accountDevices = [];
+      renderDevices();
       console.warn('android account /devices sync failed:', err);
     }
   }
@@ -1053,7 +1059,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
           deviceId: d.deviceId || '',
           bindingGeneration: Number(d.bindingGeneration) || 0,
           nodeKey: d.nodeKey || '',
-          hostName: d.givenName || d.hostname || '未命名设备',
+          hostName: d.displayName || d.givenName || d.hostname || '未命名设备',
           dnsName: d.dnsName || '',
           os: d.os || '', // Do not fabricate 'windows' when backend omits os
           ipv4: d.ipv4 || '',
@@ -1220,7 +1226,7 @@ function updateIOSHelperNodeUI() {
   btn.hidden = false;
   const picked = getValidatedIOSHelperNode();
   $('ios-helper-node-summary').textContent = picked
-    ? `本机 · ${picked.givenName || picked.hostname || '已选择节点'}`
+    ? `本机 · ${picked.displayName || picked.givenName || picked.hostname || '已选择节点'}`
     : '请选择本机对应的节点';
 }
 
@@ -1232,7 +1238,7 @@ function openIOSHelperDialog(continueAssist = false) {
     sel.replaceChildren(new Option('暂无可用节点', ''));
   } else {
     const savedId = (() => { try { return localStorage.getItem(IOS_HELPER_NODE_KEY) || ''; } catch { return ''; } })();
-    sel.replaceChildren(...devices.map((d) => new Option(`${d.givenName || d.hostname || '设备'}${d.online ? '（在线）' : ''}`, String(d.id), false, String(d.id) === savedId)));
+    sel.replaceChildren(...devices.map((d) => new Option(`${d.displayName || d.givenName || d.hostname || '设备'}${d.online ? '（在线）' : ''}`, String(d.id), false, String(d.id) === savedId)));
   }
   $('ios-helper-dialog').showModal();
 }
@@ -1866,9 +1872,10 @@ function setupEvents() {
     const owned = findVerifiedOwnedAccountDevice(d);
     if (!owned || d.removing) { $('mobile-rename-error').textContent = '无法核验该设备的账号归属'; $('mobile-rename-error').hidden = false; return; }
     try {
-      await callSyRemoteAPI('PATCH', `/devices/${owned.id}`, { name, binding: d.binding });
+      await callSyRemoteAPI('PATCH', `/devices/${owned.id}`, { displayName: name, binding: d.binding });
       if (d.epoch !== state.contextEpoch) return;
       $('rename-dialog').close();
+      $('device-search').value = '';
       showToast('已重命名');
       refresh(true);
     } catch (err) {

@@ -1028,17 +1028,13 @@ async fn list_devices(
     }
 
     let status = res.data.unwrap();
-    let client = state.http_client.clone();
-    let probe_futures = status.peers.iter().cloned().map(|peer| {
-        let client = client.clone();
-        async move {
-            let probe = if peer.online {
-                probe_device(&client, &peer, Duration::from_secs(2)).await
-            } else {
-                ProbeResult::default()
-            };
-            DeviceEntry { node: peer, probe }
-        }
+    let probe_futures = status.peers.iter().cloned().map(|peer| async move {
+        let probe = if peer.online {
+            probe_device(&peer, Duration::from_secs(4)).await
+        } else {
+            ProbeResult::default()
+        };
+        DeviceEntry { node: peer, probe }
     });
     let devices = join_all(probe_futures).await;
 
@@ -2010,7 +2006,7 @@ async fn assist_connect(
                                 .trim_end_matches('.')
                                 .eq_ignore_ascii_case(&target_dns))
                 }) {
-                    let probe = probe_device(&state.http_client, peer, Duration::from_secs(2)).await;
+                    let probe = probe_device(peer, Duration::from_secs(2)).await;
                     if probe.reachable {
                         if let Some(u) = probe.url {
                             destination =

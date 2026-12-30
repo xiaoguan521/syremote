@@ -145,7 +145,7 @@
           <div class="devices-meta-row">
             <span class="devices-count" id="devices-count-label">正在检查设备...</span>
             <div id="scope-segmented-control" class="scope-tabs" role="tablist" aria-label="设备筛选" data-pro-feature="true" hidden>
-              <button type="button" class="scope-tab active" id="scope-remote-btn" data-scope="remote" role="tab" aria-selected="true">可连接</button>
+              <button type="button" class="scope-tab active" id="scope-remote-btn" data-scope="remote" role="tab" aria-selected="true">我的电脑</button>
               <button type="button" class="scope-tab" id="scope-all-btn" data-scope="all" role="tab" aria-selected="false">全部组网</button>
             </div>
           </div>
@@ -287,6 +287,7 @@
               <div class="local-host-name" id="access-self-name">这台电脑</div>
               <div class="local-host-sub" id="access-self-sub">系统信息读取中...</div>
             </div>
+            <button type="button" id="btn-rename-self" class="btn btn-secondary btn-sm" hidden>重命名</button>
           </div>
 
           <div class="access-toggle-section">
@@ -837,7 +838,7 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
       </button>
     </div>
-    <p class="modal-body-text">仅支持小写字母、数字与连字符。</p>
+    <p class="modal-body-text">同账号的设备会看到新名称，远控地址保持不变。</p>
     <div class="form-group">
       <input id="input-rename-device" type="text" maxlength="63" autocomplete="off" placeholder="例如：office-pc" aria-label="新设备名" />
       <div id="rename-device-error" class="inline-error-text" hidden></div>

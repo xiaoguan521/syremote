@@ -78,6 +78,8 @@ pub struct ParsedEnroll {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
+    #[serde(default)]
+    pub failure: Option<String>,
     pub reachable: bool,
     pub url: Option<String>,
     pub status: u16,
@@ -239,7 +241,7 @@ pub fn parse_status(json_str: &str) -> Result<TailscaleStatus, TailscaleError> {
 }
 
 pub fn device_urls(node: &NodeInfo) -> Vec<String> {
-    if node.dns_name.is_empty() {
+    if !is_valid_magic_dns_host(&node.dns_name) {
         return Vec::new();
     }
     SERVE_PORTS
@@ -701,56 +703,91 @@ pub fn parse_tailremote_session_summary(val: &Value) -> (usize, Vec<String>) {
     (active, peer_ids)
 }
 
+// Use the current tailnet map for split DNS. Keep the DNS name for TLS and Serve.
+fn peer_client(node: &NodeInfo) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    if let Ok(ip) = node.ipv4.parse::<std::net::Ipv4Addr>() {
+        if matches!(ip.octets(), [100, 64..=127, _, _]) {
+            builder = builder.resolve(&node.dns_name, (ip, 0).into());
+        }
+    }
+    builder.build()
+}
+
 /// Probes a peer's `/api/device` endpoint on 443 first, then 7443, and enriches with `/api/status`
 /// active session counts so non-controller peers can display live UU-style "被控中" indicators.
-pub async fn probe_device(client: &reqwest::Client, node: &NodeInfo, timeout: Duration) -> ProbeResult {
+pub async fn probe_device(node: &NodeInfo, timeout: Duration) -> ProbeResult {
     let urls = device_urls(node);
+    let mut result = ProbeResult {
+        failure: Some("缺少有效的组网域名".into()),
+        ..Default::default()
+    };
+    if urls.is_empty() {
+        return result;
+    }
+    let Ok(client) = peer_client(node) else {
+        result.failure = Some("无法初始化远控探测".into());
+        return result;
+    };
     for base in &urls {
         let target = format!("{base}/api/device");
-        if let Ok(resp) = client.get(&target).timeout(timeout).send().await {
-            let status = resp.status().as_u16();
-            if resp.status().is_success() || status == 401 {
-                let info = resp.json::<Value>().await.ok();
-                if is_tailremote_device_response(status, info.as_ref()) {
-                    let mut active_sessions = 0;
-                    let mut sessions_known = false;
-                    let mut controller_peer_ids = Vec::new();
-                    if status != 401 {
-                        let status_url = format!("{base}/api/status");
-                        if let Ok(st_resp) = client.get(&status_url).timeout(timeout).send().await {
-                            if st_resp.status().is_success() {
-                                if let Ok(st_val) = st_resp.json::<Value>().await {
-                                    let (cnt, pids) = parse_tailremote_session_summary(&st_val);
-                                    sessions_known = st_val["sessions"].is_array()
-                                        || st_val["connections"].is_u64();
-                                    active_sessions = cnt;
-                                    controller_peer_ids = pids;
+        match client.get(&target).timeout(timeout).send().await {
+            Err(err) => {
+                if result.status == 0 {
+                    result.failure = Some(
+                        if err.is_timeout() {
+                            "远控探测超时，请重新检测"
+                        } else {
+                            "远控连接失败，请检查本机访问、网络或证书"
+                        }
+                        .into(),
+                    );
+                }
+            }
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                result.status = status;
+                result.failure = Some(format!("远控服务响应异常（HTTP {status}）"));
+                if resp.status().is_success() || status == 401 {
+                    let info = resp.json::<Value>().await.ok();
+                    if is_tailremote_device_response(status, info.as_ref()) {
+                        let mut active_sessions = 0;
+                        let mut sessions_known = false;
+                        let mut controller_peer_ids = Vec::new();
+                        if status != 401 {
+                            let status_url = format!("{base}/api/status");
+                            if let Ok(st_resp) =
+                                client.get(&status_url).timeout(timeout).send().await
+                            {
+                                if st_resp.status().is_success() {
+                                    if let Ok(st_val) = st_resp.json::<Value>().await {
+                                        let (cnt, pids) = parse_tailremote_session_summary(&st_val);
+                                        sessions_known = st_val["sessions"].is_array()
+                                            || st_val["connections"].is_u64();
+                                        active_sessions = cnt;
+                                        controller_peer_ids = pids;
+                                    }
                                 }
                             }
                         }
+                        return ProbeResult {
+                            reachable: true,
+                            failure: None,
+                            url: Some(base.clone()),
+                            status,
+                            info,
+                            active_sessions,
+                            sessions_known,
+                            controller_peer_ids,
+                        };
                     }
-                    return ProbeResult {
-                        reachable: true,
-                        url: Some(base.clone()),
-                        status,
-                        info,
-                        active_sessions,
-                        sessions_known,
-                        controller_peer_ids,
-                    };
                 }
             }
         }
     }
-    ProbeResult {
-        reachable: false,
-        url: urls.into_iter().next(),
-        status: 0,
-        info: None,
-        active_sessions: 0,
-        sessions_known: false,
-        controller_peer_ids: Vec::new(),
-    }
+    result
 }
 
 #[cfg(test)]
@@ -970,4 +1007,32 @@ mod tests {
         assert_eq!(cnt3, 0);
         assert!(pids3.is_empty());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn probe_requires_dns_even_when_peer_has_ip() {
+    let status =
+        parse_status(r#"{"Peer":{"p":{"ID":"17","TailscaleIPs":["100.64.0.13"]}}}"#).unwrap();
+    let result = probe_device(&status.peers[0], Duration::from_secs(1)).await;
+    assert!(!result.reachable);
+    assert!(result.url.is_none());
+    assert!(result.failure.is_some());
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires a connected Tailscale CLI and SYREMOTE_TEST_PEER_ID"]
+async fn live_peer_probe_keeps_https_hostname() {
+    let id = std::env::var("SYREMOTE_TEST_PEER_ID").unwrap();
+    let raw = std::process::Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    let status = parse_status(std::str::from_utf8(&raw.stdout).unwrap()).unwrap();
+    let node = status.peers.iter().find(|n| n.id == id).unwrap();
+    let result = probe_device(node, Duration::from_secs(4)).await;
+    assert!(result.reachable, "{:?}", result.failure);
+    assert!(device_urls(node).contains(&result.url.unwrap()));
 }

@@ -1173,7 +1173,9 @@ summary:focus-visible {
   margin-bottom: 22px;
 }
 
+.local-host-info { flex: 1; min-width: 0; }
 .local-host-name {
+  overflow-wrap: anywhere;
   font-size: 16px;
   font-weight: 700;
   color: var(--text-main);

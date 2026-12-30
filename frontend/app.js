@@ -387,6 +387,7 @@ function getDeviceSessionInfo(device) {
 }
 
 function getDeviceStatusMeta(device) {
+  if (device?.directoryOnly) return { text: '组网未同步', dot: 'dot-yellow', cls: 'warn' };
   if (!device || !device.online) {
     return { text: '离线', dot: 'dot-gray', cls: 'offline' };
   }
@@ -412,7 +413,14 @@ function formatRouteLabel(device) {
   return '通道未知';
 }
 
+function accountMatchesNetwork() {
+  const local = state.config?.loginServer?.replace(/\/+$/, '');
+  const server = state.account?.serverUrl?.replace(/\/+$/, '');
+  return !local || !server || local === server;
+}
+
 function findOwnedAccountDevice(device) {
+  if (!accountMatchesNetwork()) return null;
   if (!device || !Array.isArray(state.accountDevices) || !state.accountDevices.length) return null;
   const numId = Number(device.id);
   if (!Number.isFinite(numId) || numId <= 0) return null;
@@ -546,7 +554,7 @@ async function connectToDevice(device) {
   renderDevicesList(true);
   try {
     if (sess.isOccupied) {
-      const devName = latest.hostName || '这台电脑';
+      const devName = deviceLabel(latest) || '这台电脑';
       const desc = sess.label === '有人使用'
         ? `其他设备正在控制 ${devName}。继续连接可能会共享画面和键鼠操作。`
         : `检测到 ${devName} 当前存在远控会话。继续连接可能会共享画面和键鼠操作。`;
@@ -571,9 +579,9 @@ async function connectToDevice(device) {
 
     await invoke('open_device', {
       rawUrl: latest.probe.url,
-      title: latest.hostName || '远程桌面',
+      title: deviceLabel(latest) || '远程桌面',
     });
-    showToast(`已打开 ${latest.hostName || '远程桌面'} 控制窗口，正在等待连接...`);
+    showToast(`已打开 ${deviceLabel(latest) || '远程桌面'} 控制窗口，正在等待连接...`);
   } catch (err) {
     showToast(`连接失败: ${stripErrorPrefix(err)}`, 4500);
   } finally {
@@ -672,6 +680,32 @@ function getOrderedDevices(list) {
   return sorted;
 }
 
+function deviceLabel(device) {
+  return findOwnedAccountDevice(device)?.displayName || device?.hostName;
+}
+
+function visibleComputers(showAll) {
+  const desktop = os => /^(windows|darwin|macos|linux)$/i.test(os);
+  const rows = state.devices.filter(d => {
+    if (showAll || isDeviceControllable(d)) return true;
+    const owned = findOwnedAccountDevice(d);
+    return owned && !owned.pendingRemoval && desktop(d.os || owned.os);
+  }).map(d => ({ ...d, hostName: deviceLabel(d) }));
+
+  // Directory-only entries have no verified peer key or URL and cannot be managed or opened.
+  const self = state.status?.selfNode;
+  if (state.account?.loggedIn && accountMatchesNetwork() && self && state.status.backendState === 'Running') {
+    const known = new Set([self, ...state.devices].map(d => String(d.id)));
+    for (const d of state.accountDevices || []) {
+      if (known.has(String(d.id)) || !d.online || !desktop(d.os) || !d.deviceId ||
+          !d.nodeKey || !(d.bindingGeneration > 0) || d.pendingRemoval) continue;
+      rows.push({ id: String(d.id), os: d.os, online: true, directoryOnly: true,
+        hostName: d.displayName || d.hostname || d.givenName });
+    }
+  }
+  return rows;
+}
+
 function renderDevicesList(force = false) {
   const wrap = $('devices-list-wrap');
   const query = ($('device-search').value || '').trim().toLowerCase();
@@ -684,7 +718,7 @@ function renderDevicesList(force = false) {
     countLabel.textContent = `${controllable.length} 台可连接`;
   }
 
-  const baseList = isProEnabled() && state.scope === 'all' ? state.devices : controllable;
+  const baseList = visibleComputers(isProEnabled() && state.scope === 'all');
   const filtered = baseList.filter((d) => {
     if (!query) return true;
     return (
@@ -701,7 +735,7 @@ function renderDevicesList(force = false) {
     issue: state.networkIssue,
     enrolling: state.autoEnrolling,
     connecting: [...state.connectingIds],
-    items: filtered.map((d) => [d.id, d.hostName, d.os, d.online, isDeviceControllable(d), d.probe && d.probe.url, d.isDirect, d.probe && d.probe.activeSessions]),
+    items: filtered.map((d) => [d.id, d.publicKey, d.directoryOnly, d.probe?.failure, d.hostName, d.os, d.online, isDeviceControllable(d), d.probe && d.probe.url, d.isDirect, d.probe && d.probe.activeSessions]),
   });
   if (!force && sig === state.lastListSignature) return;
   state.lastListSignature = sig;
@@ -831,7 +865,9 @@ function openDeviceDetail(device) {
   $('detail-os-text').textContent = formatOsLabel(device.os);
   const statusMeta = getDeviceStatusMeta(device);
   $('detail-status-text').textContent = statusMeta.text;
-  $('detail-remote').textContent = reachable ? '就绪' : (device.online ? '对方未开启远程控制' : '离线');
+  let remoteStatus = device.online ? device.probe?.failure || '远控探测未通过' : '离线';
+  if (device.directoryOnly) remoteStatus = '账号设备在线，本机组网尚未同步，请检查网络连接后刷新';
+  $('detail-remote').textContent = reachable ? '就绪' : remoteStatus;
   $('detail-channel-text').textContent = formatRouteLabel(device);
   $('detail-ip-text').textContent = device.ipv4 || (Array.isArray(device.ips) && device.ips[0]) || '-';
 
@@ -893,7 +929,7 @@ function syncHostState(enabled, hostHealthy, online) {
     desc.textContent = '关闭时，你仍可连接其他电脑。开启后，获授权的设备可以查看本机屏幕并操作键盘和鼠标。';
     shareRow.hidden = true;
     macHint.classList.add('hidden');
-  } else if (online && hostHealthy) {
+  } else if (online && hostHealthy && !state.serveHint) {
     sideState.textContent = '开启';
     sideState.className = 'nav-state on';
     desc.textContent = '已开启本机访问。同账号或已获临时授权的设备可以连接这台电脑。';
@@ -904,7 +940,7 @@ function syncHostState(enabled, hostHealthy, online) {
   } else {
     sideState.textContent = '启动中';
     sideState.className = 'nav-state warn';
-    desc.textContent = online ? '正在启动本机远控服务，请稍候。' : '本机尚未连接到网络，接入后即可接受远程控制。';
+    desc.textContent = online && state.serveHint ? state.serveHint : online ? '正在启动本机远控服务，请稍候。' : '本机尚未连接到网络，接入后即可接受远程控制。';
     shareRow.hidden = true;
     macHint.classList.toggle('hidden', !isMac);
   }
@@ -915,7 +951,9 @@ function syncHostState(enabled, hostHealthy, online) {
 
 function renderAccessView() {
   const selfNode = state.status && state.status.selfNode;
-  const hostName = (selfNode && selfNode.hostName) || (state.config && state.config.hostname) || '这台电脑';
+  const owned = findOwnedAccountDevice(selfNode);
+  $('btn-rename-self').hidden = !state.account?.loggedIn || !owned || Boolean(owned.pendingRemoval);
+  const hostName = deviceLabel(selfNode) || (state.config && state.config.hostname) || '这台电脑';
   const osRaw = (state.meta && state.meta.platform) || (selfNode && selfNode.os) || '';
   $('access-self-name').textContent = hostName;
   $('access-self-sub').textContent = `这台电脑 · ${formatOsLabel(osRaw)}`;
@@ -1034,6 +1072,7 @@ async function refresh(isManual = false) {
   state.refreshing = true;
   const refreshIcon = $('refresh-icon');
   if (isManual && refreshIcon) refreshIcon.classList.add('spinning');
+  if (isManual && state.account?.loggedIn && !state.account.mustChangePassword) void refreshAccountDevices();
 
   try {
     const devRes = await invoke('list_devices');
@@ -1158,6 +1197,8 @@ async function refreshAccountDevices() {
     state.accountDevices = [];
     console.warn('设备目录暂不可用', error);
   }
+  renderAccessView();
+  renderDevicesList();
 }
 
 function openForcePasswordDialog(prefillCurrent = '') {
@@ -1555,7 +1596,7 @@ function openRenameDeviceDialog(device) {
     return;
   }
   const inp = $('input-rename-device');
-  inp.value = owned.givenName || device.hostName || '';
+  inp.value = owned.displayName || device.hostName || owned.givenName || '';
   $('rename-device-error').hidden = true;
   const dlg = $('rename-device-dialog');
   state.renameDevice = device;
@@ -2200,13 +2241,20 @@ function setupEvents() {
     }
   });
 
+  $('btn-rename-self').addEventListener('click', () => {
+    const self = state.status?.selfNode;
+    if (self) openRenameDeviceDialog(detailSnapshot({ ...self, selfRename: true }));
+  });
+
   // Rename dialog
   const renameDlg = $('rename-device-dialog');
   $('rename-device-close-btn').addEventListener('click', () => renameDlg.close());
   $('rename-device-cancel-btn').addEventListener('click', () => renameDlg.close());
   $('rename-device-save-btn').addEventListener('click', async () => {
     const dev = state.renameDevice;
-    const target = managementTarget(dev);
+    const self = state.status?.selfNode;
+    const selfChanged = dev?.selfRename && (!self || self.id !== dev.id || self.publicKey !== dev.publicKey);
+    const target = selfChanged ? null : managementTarget(dev);
     const name = $('input-rename-device').value.trim();
     const errEl = $('rename-device-error');
     if (!target) {
@@ -2224,8 +2272,8 @@ function setupEvents() {
       if (!currentDetail(dev)) return;
       renameDlg.close();
       showToast(`已重命名为 ${name}`);
-      await loadAccountSession(true);
-      await refresh(true);
+      if (!dev.selfRename) $('device-search').value = '';
+      await refreshAccountDevices();
     } catch (err) {
       errEl.textContent = stripErrorPrefix(err);
       errEl.hidden = false;
