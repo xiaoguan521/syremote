@@ -699,8 +699,7 @@ function renderDevices() {
 
   const base = state.devices.flatMap(d => {
     const owned = findVerifiedOwnedAccountDevice(d);
-    const computer = owned && !owned.pendingRemoval && /^(windows|darwin|macos|linux)$/i.test(d.os || owned.os);
-    if (!showAll && !computer && !isDeviceControllable(d) && !d.manualSaved) return [];
+    if (!showAll && !isDeviceControllable(d) && !d.manualSaved) return [];
     return [owned?.displayName ? { ...d, hostName: owned.displayName } : d];
   });
   const filtered = base.filter((d) => {

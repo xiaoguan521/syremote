@@ -144,6 +144,8 @@ pub struct AccountDeviceInfo {
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
+    pub exit_node_option: bool,
+    #[serde(default)]
     pub last_seen: Option<String>,
     #[serde(default)]
     pub partner_id: String,

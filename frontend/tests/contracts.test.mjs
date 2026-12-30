@@ -629,7 +629,7 @@ test('本机访问可改显示名，保存时携带已核验的本机绑定', as
   assert.equal(h.getEl('access-self-name').textContent, 'test');
 });
 
-test('同账号电脑探测失败或尚未同步时保留列表项，仅可达节点能连接', () => {
+test('我的电脑仅显示可远控设备，全部组网保留探测失败或尚未同步的同账号电脑', () => {
   const h = createDesktopHarness(async () => {});
   setupDeviceActions(h);
   h.eval(`
@@ -637,18 +637,21 @@ test('同账号电脑探测失败或尚未同步时保留列表项，仅可达�
     Object.assign(state.accountDevices[0],{displayName:'工作站',online:true,os:'windows'});
     state.devices=[{id:'11',publicKey:'A',hostName:'office-pc',online:true,os:'windows',
       probe:{reachable:false,failure:'超时'}}];
-    openDeviceDetail(visibleComputers(false)[0]);
+    openDeviceDetail(visibleComputers(true)[0]);
   `);
+  assert.equal(h.eval('visibleComputers(false).length'), 0);
   assert.equal(h.getEl('detail-remote').textContent, '超时');
-  assert.equal(h.eval('visibleComputers(false)[0].hostName'), '工作站');
-  assert.equal(h.eval('isDeviceControllable(visibleComputers(false)[0])'), false);
+  assert.equal(h.eval('visibleComputers(true)[0].hostName'), '工作站');
+  assert.equal(h.eval('isDeviceControllable(visibleComputers(true)[0])'), false);
   h.eval("state.devices[0].probe={reachable:true,url:'https://office-pc-2.test'}");
+  assert.equal(h.eval('visibleComputers(false).length'), 1);
   assert.equal(h.eval('visibleComputers(false)[0].probe.url'), 'https://office-pc-2.test');
   assert.equal(h.eval('state.devices[0].hostName'), 'office-pc');
   h.eval('state.devices=[]');
-  assert.equal(h.eval('visibleComputers(false)[0].directoryOnly'), true);
-  assert.equal(h.eval('managementTarget(detailSnapshot(visibleComputers(false)[0]))'), null);
-  assert.equal(h.eval('isDeviceControllable(visibleComputers(false)[0])'), false);
-  h.eval("state.status.selfNode.id='11'");
   assert.equal(h.eval('visibleComputers(false).length'), 0);
+  assert.equal(h.eval('visibleComputers(true)[0].directoryOnly'), true);
+  assert.equal(h.eval('managementTarget(detailSnapshot(visibleComputers(true)[0]))'), null);
+  assert.equal(h.eval('isDeviceControllable(visibleComputers(true)[0])'), false);
+  h.eval("state.status.selfNode.id='11'");
+  assert.equal(h.eval('visibleComputers(true).length'), 0);
 });

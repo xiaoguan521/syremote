@@ -356,6 +356,13 @@ function isDeviceControllable(device) {
   return Boolean(device && device.online && device.probe && device.probe.reachable && device.probe.url);
 }
 
+function isExitNodeOption(device) {
+  if (!device) return false;
+  if (device.exitNodeOption) return true;
+  const owned = typeof findOwnedAccountDevice === 'function' ? findOwnedAccountDevice(device) : null;
+  return Boolean(owned && owned.exitNodeOption);
+}
+
 function isDeviceCurrentExit(device, currentExitNode) {
   return Boolean(
     currentExitNode && (
@@ -392,7 +399,10 @@ function getDeviceStatusMeta(device) {
     return { text: '离线', dot: 'dot-gray', cls: 'offline' };
   }
   if (!isDeviceControllable(device)) {
-    return { text: '暂不可连接', dot: 'dot-gray', cls: 'offline' };
+    if (isProEnabled() && isExitNodeOption(device)) {
+      return { text: '在线 · 可作出口', dot: 'dot-green', cls: '' };
+    }
+    return { text: '在线 · 未开远控', dot: 'dot-gray', cls: 'offline' };
   }
   const sess = getDeviceSessionInfo(device);
   if (sess.isOccupied) {
@@ -687,14 +697,13 @@ function deviceLabel(device) {
 function visibleComputers(showAll) {
   const desktop = os => /^(windows|darwin|macos|linux)$/i.test(os);
   const rows = state.devices.filter(d => {
-    if (showAll || isDeviceControllable(d)) return true;
-    const owned = findOwnedAccountDevice(d);
-    return owned && !owned.pendingRemoval && desktop(d.os || owned.os);
+    if (showAll) return true;
+    return isDeviceControllable(d);
   }).map(d => ({ ...d, hostName: deviceLabel(d) }));
 
-  // Directory-only entries have no verified peer key or URL and cannot be managed or opened.
+  // Directory-only entries have no verified peer key or URL and only appear in 全部组网.
   const self = state.status?.selfNode;
-  if (state.account?.loggedIn && accountMatchesNetwork() && self && state.status.backendState === 'Running') {
+  if (showAll && state.account?.loggedIn && accountMatchesNetwork() && self && state.status.backendState === 'Running') {
     const known = new Set([self, ...state.devices].map(d => String(d.id)));
     for (const d of state.accountDevices || []) {
       if (known.has(String(d.id)) || !d.online || !desktop(d.os) || !d.deviceId ||
@@ -865,7 +874,7 @@ function openDeviceDetail(device) {
   $('detail-os-text').textContent = formatOsLabel(device.os);
   const statusMeta = getDeviceStatusMeta(device);
   $('detail-status-text').textContent = statusMeta.text;
-  let remoteStatus = device.online ? device.probe?.failure || '远控探测未通过' : '离线';
+  let remoteStatus = device.online ? device.probe?.failure || '未检测到远控服务' : '离线';
   if (device.directoryOnly) remoteStatus = '账号设备在线，本机组网尚未同步，请检查网络连接后刷新';
   $('detail-remote').textContent = reachable ? '就绪' : remoteStatus;
   $('detail-channel-text').textContent = formatRouteLabel(device);
@@ -877,6 +886,11 @@ function openDeviceDetail(device) {
     const chip = document.createElement('span');
     chip.className = 'acl-chip';
     chip.textContent = '当前出口';
+    tagNodes.push(chip);
+  } else if (isProEnabled() && isExitNodeOption(device)) {
+    const chip = document.createElement('span');
+    chip.className = 'acl-chip';
+    chip.textContent = '可作出口';
     tagNodes.push(chip);
   }
   if (Array.isArray(device.tags)) {
@@ -904,7 +918,7 @@ function openDeviceDetail(device) {
   $('detail-delete-btn').classList.toggle('hidden', !canManage);
 
   const exitBtn = $('detail-exit-btn');
-  const showExit = isProEnabled() && Boolean(device.exitNodeOption && device.online && !isSelf);
+  const showExit = isProEnabled() && Boolean(isExitNodeOption(device) && device.online && !isSelf);
   exitBtn.classList.toggle('hidden', !showExit);
   if (showExit) exitBtn.textContent = isCurrentExit ? '取消出口节点' : '设为出口节点';
 
@@ -1048,7 +1062,7 @@ function renderExitNodeSelect(devices, currentExitNode) {
   const options = [new Option('不使用出口节点', '')];
   let matched = false;
   for (const d of (devices || [])) {
-    if (!d.exitNodeOption || d.id === selfId) continue;
+    if (!isExitNodeOption(d) || d.id === selfId) continue;
     const val = d.dnsName || d.ipv4 || '';
     if (!val) continue;
     const opt = new Option(`${d.hostName || '出口节点'}${d.online ? '' : '（离线）'}`, val);

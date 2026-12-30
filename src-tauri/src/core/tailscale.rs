@@ -160,6 +160,8 @@ struct RawNode {
     exit_node_option: bool,
     #[serde(default)]
     exit_node: bool,
+    #[serde(rename = "AllowedIPs", default, deserialize_with = "null_as_default")]
+    allowed_ips: Vec<String>,
     #[serde(default)]
     tags: Option<Vec<String>>,
 }
@@ -196,6 +198,11 @@ impl From<RawNode> for NodeInfo {
             dns_name.split('.').next().unwrap_or_default().to_string()
         };
 
+        let exit_node_option = raw.exit_node_option
+            || raw
+                .allowed_ips
+                .iter()
+                .any(|ip| ip == "0.0.0.0/0" || ip == "::/0");
         Self {
             id: raw.id,
             public_key: raw.public_key,
@@ -213,7 +220,7 @@ impl From<RawNode> for NodeInfo {
             rx_bytes: u64::try_from(raw.rx_bytes).unwrap_or(0),
             tx_bytes: u64::try_from(raw.tx_bytes).unwrap_or(0),
             last_seen: raw.last_seen,
-            exit_node_option: raw.exit_node_option,
+            exit_node_option,
             exit_node: raw.exit_node,
             tags: raw.tags.unwrap_or_default(),
         }
