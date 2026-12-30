@@ -123,7 +123,7 @@ func (m *multiTUN) File() *os.File {
 	return nil
 }
 
-func (m *multiTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+func (m *multiTUN) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	for {
 		cur, changed, closed := m.acquire()
 		if closed {
@@ -133,7 +133,7 @@ func (m *multiTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 			<-changed
 			continue
 		}
-		n, err := cur.dev.Read(bufs, sizes, offset)
+		n, err := cur.dev.Read(slab, packets)
 		cur.wg.Done()
 		if err != nil {
 			select {

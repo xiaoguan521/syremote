@@ -16,11 +16,13 @@ import (
 
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/ipn/store"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsdial"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsd"
 	"tailscale.com/types/logger"
 	"tailscale.com/types/logid"
@@ -253,7 +255,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		Dialer:         dialer,
 		SetSubsystem:   sys.Set,
 		NetMon:         netMon,
-		HealthTracker:  sys.HealthTracker(),
+		HealthTracker:  sys.HealthTracker.Get(),
 		Metrics:        sys.UserMetricsRegistry(),
 		EventBus:       sys.Bus.Get(),
 	})
@@ -262,6 +264,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 		return fmt.Errorf("create userspace wgengine: %w", err)
 	}
 	sys.Set(eng)
+	sys.HealthTracker.Get().SetMetricsRegistry(sys.UserMetricsRegistry())
 
 	ns, err := netstack.Create(logf, sys.Tun.Get(), eng, sys.MagicSock.Get(), dialer, sys.DNSManager.Get(), sys.ProxyMapper())
 	if err != nil {
@@ -323,7 +326,7 @@ func Init(dataDir string, hostname string, cb PlatformCallback) error {
 	}
 
 	rt.mu.Unlock()
-	logLine("Embedded Tailscale backend initialized in %s", dataDir)
+	logLine("Embedded Tailscale backend initialized (capability=%d)", tailcfg.CurrentCapabilityVersion)
 	return nil
 }
 
@@ -494,7 +497,7 @@ func Logout() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := lb.Logout(ctx)
+	err := lb.Logout(ctx, ipnauth.Self)
 	if mtun != nil {
 		mtun.detach()
 	}
