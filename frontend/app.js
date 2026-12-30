@@ -53,6 +53,10 @@ const state = {
   lastListSignature: '',
   editAuthServer: false,
   hostHealthy: false,
+  unlockActive: false,
+  unlockBusy: false,
+  unlockAvailable: false,
+  unlockRevision: 0,
   networkIssue: '',
   awaitingMacStartup: false,
   serveHint: '',
@@ -926,7 +930,50 @@ function openDeviceDetail(device) {
 }
 
 // --- Local Host Access View ---
+function renderUnlock() {
+  const windows = state.meta?.platform === 'windows';
+  $('win-unlock-row').hidden = !windows;
+  if (!windows) return;
+  const toggle = $('toggle-win-unlock');
+  toggle.checked = state.unlockActive;
+  toggle.disabled = state.unlockBusy || (!state.unlockActive && (!state.unlockAvailable || Boolean(state.meta.isPortable)));
+  $('win-unlock-hint').textContent = state.unlockBusy
+    ? '正在切换远控服务。如出现授权提示，请在本机确认。'
+    : state.unlockActive
+      ? '已允许获授权设备操作锁屏和管理员提示。仍需 Windows 登录验证。暂停网络、关闭本机访问或退出应用后失效。'
+      : state.meta.isPortable
+        ? '便携版仅支持普通远控。锁屏控制需要安装到默认目录。'
+        : !state.unlockAvailable
+          ? '请先接入网络并开启本机访问，等待远控服务就绪。'
+          : '仅本次运行有效。需要本机管理员授权，切换会断开当前远控连接，仍需 Windows 登录验证。';
+}
+
+async function requestUnlock(enabled) {
+  if (state.unlockBusy || state.meta?.platform !== 'windows' ||
+      (enabled && (state.meta.isPortable || !state.unlockAvailable))) {
+    renderUnlock();
+    return;
+  }
+  state.unlockBusy = true;
+  state.unlockRevision++;
+  renderUnlock();
+  try {
+    await invoke('toggle_remote_unlock', { enabled });
+    state.unlockActive = enabled;
+    showToast(enabled ? '已允许锁屏远程控制' : '已恢复普通远控');
+  } catch (err) {
+    showToast(stripErrorPrefix(err), 5000);
+  } finally {
+    state.unlockBusy = false;
+    state.unlockRevision++;
+    renderUnlock();
+    await refresh(true);
+  }
+}
+
 function syncHostState(enabled, hostHealthy, online) {
+  state.unlockAvailable = Boolean(enabled && hostHealthy && online && !state.serveHint);
+  renderUnlock();
   const checked = Boolean(enabled);
   $('toggle-host').checked = checked;
 
@@ -1092,7 +1139,9 @@ async function refresh(isManual = false) {
   if (isManual && state.account?.loggedIn && !state.account.mustChangePassword) void refreshAccountDevices();
 
   try {
+    const unlockRevision = state.unlockRevision;
     const devRes = await invoke('list_devices');
+    if (!state.unlockBusy && unlockRevision === state.unlockRevision) state.unlockActive = Boolean(devRes.unlockActive);
     const cfg = devRes.config || (await invoke('get_config'));
     state.config = cfg;
     state.selfUrls = Array.isArray(devRes.selfUrls) ? devRes.selfUrls : [];
@@ -1737,6 +1786,7 @@ function setupEvents() {
   });
 
   // Access view
+  $('toggle-win-unlock').addEventListener('change', e => requestUnlock(e.target.checked));
   $('toggle-host').addEventListener('change', (e) => requestToggleHost(e.target.checked, e.target));
   $('btn-copy-url').addEventListener('click', async () => {
     const url = state.config && state.config.hostEnabled && state.selfUrls[0] ? state.selfUrls[0] : '';

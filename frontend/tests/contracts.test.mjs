@@ -675,3 +675,39 @@ test('桌面端允许取消离线出口，同时关闭局域网选项', async ()
   assert.equal(calls[0].target,'');
   assert.equal(calls[0].allowLan,false);
 });
+
+test('Windows lock control requires installed, ready local access on either plan', () => {
+  const h = createDesktopHarness();
+  h.eval("state.meta = {platform:'macos'}; syncHostState(true,true,true)");
+  assert.equal(h.getEl('win-unlock-row').hidden, true);
+  h.eval("state.meta = {platform:'windows',isPortable:true}; syncHostState(true,true,true)");
+  const toggle = h.getEl('toggle-win-unlock');
+  assert.equal(h.getEl('win-unlock-row').hidden, false);
+  assert.equal(toggle.disabled, true);
+  h.eval('state.meta.isPortable=false; syncHostState(false,true,true)');
+  assert.equal(toggle.disabled, true);
+  h.eval('syncHostState(true,true,true)');
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.checked, false);
+  h.eval('state.unlockActive=true; syncHostState(false,false,false)');
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false, 'allow stopping even if network or host is down');
+});
+
+test('Windows lock control only reflects confirmed changes and never persists consent', async () => {
+  const calls = [];
+  const h = createDesktopHarness(async (cmd, args) => {
+    calls.push([cmd,args.enabled]);
+    if (calls.length === 1) throw new Error('cancelled');
+  });
+  setupDeviceActions(h);
+  h.eval("state.meta={platform:'windows'}; syncHostState(true,true,true)");
+  const toggle = h.getEl('toggle-win-unlock');
+  const change = toggle.listeners.get('change')[0];
+  for (const [enabled, expected] of [[true,false],[true,true],[false,false]]) {
+    await change({target:{checked:enabled}});
+    assert.equal(toggle.checked,expected);
+    assert.equal(toggle.disabled,false);
+  }
+  assert.deepEqual(calls, [true,true,false].map(v => ['toggle_remote_unlock',v]));
+});

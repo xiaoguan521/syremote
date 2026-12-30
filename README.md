@@ -31,6 +31,14 @@
 3. 通过左下角快捷开关或托盘菜单控制是否 **`允许被控`**，ACL 角色配置详见 [docs/acl-roles.md](docs/acl-roles.md)。
 4. 检查到新版本后，Windows 便携版支持下载并校验 `SHA256SUMS.txt` 后原地替换重启；NSIS 安装版与 macOS 版点击更新会自动打开 GitHub Release 页面。
 
+#### Windows 安装版的锁屏控制
+
+在被控电脑上将安装版装到默认的 `Program Files\SyRemote` 目录，接入网络并开启「本机访问」。普通远控就绪后，打开「允许锁屏远程控制」，在本机完成管理员授权和确认。切换会断开已有的远控连接。重新连接后仍需在 Windows 登录界面完成身份验证。
+
+- 仅本次有效。暂停网络、关闭本机访问或从托盘退出会停止临时服务。最小化到托盘仍在运行。重启后首次登录前不可用。
+- 获授权的远端也可以操作管理员提示，请只向可信设备开放。TailRemote 可能保留防火墙规则和 Ctrl+Alt+Del 策略设置。
+- 便携版保留普通远控。若已独立安装 TailRemote 服务，SyRemote 会拒绝覆盖。
+
 ### 2. macOS（Apple Silicon M 系列，未签名构建）
 1. 下载 `SyRemote-<version>-macos-arm64.dmg`，拖入「应用程序」。
 2. 首次打开前在终端执行一次去隔离属性：

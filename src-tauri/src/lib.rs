@@ -27,7 +27,7 @@ use crate::core::updater::{
 use crate::core::winjob::WindowsJobObject;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -113,6 +113,7 @@ struct DevicesResponse {
     ok: bool,
     status: Option<TailscaleStatus>,
     devices: Vec<DeviceEntry>,
+    unlock_active: bool,
     error: Option<String>,
     host_healthy: bool,
     service_status: String,
@@ -128,7 +129,6 @@ struct DevicesResponse {
 struct ConfigPatch {
     login_server: Option<String>,
     hostname: Option<String>,
-    host_enabled: Option<bool>,
     exit_node: Option<String>,
     advertise_exit_node: Option<bool>,
     auto_check_updates: Option<bool>,
@@ -985,9 +985,6 @@ fn save_config(
     if let Some(v) = patch.hostname {
         cfg.hostname = v;
     }
-    if let Some(v) = patch.host_enabled {
-        cfg.host_enabled = v;
-    }
     if let Some(v) = patch.exit_node {
         cfg.exit_node = v;
     }
@@ -1028,6 +1025,7 @@ async fn list_devices(
             ok: false,
             status: None,
             devices: Vec::new(),
+            unlock_active: state.host.lock().unwrap().unlock_active(),
             error: res.error,
             host_healthy: false,
             service_status: res.service_status,
@@ -1054,6 +1052,7 @@ async fn list_devices(
         ok: true,
         status: Some(status),
         devices,
+        unlock_active: state.host.lock().unwrap().unlock_active(),
         error: None,
         host_healthy: res.host_healthy,
         service_status: res.service_status,
@@ -1300,6 +1299,8 @@ async fn disconnect(
 ) -> Result<StatusResponse, String> {
     let _host_change = state.host_change.lock().await;
     let serve_err = state.stop_serve().await.err();
+    #[cfg(windows)]
+    let unlock_result = state.switch_unlock(false);
     let down_err = state
         .run_cli(build_down_args(), Duration::from_secs(15))
         .await
@@ -1310,6 +1311,8 @@ async fn disconnect(
             None => err,
         });
     }
+    #[cfg(windows)]
+    unlock_result?;
     if let Some(se) = serve_err {
         return Err(format!("已暂停网络，但{se}"));
     }
@@ -1396,6 +1399,69 @@ async fn toggle_advertise_exit_node(
     }
 
     Ok(state.get_status_internal(&app).await)
+}
+
+#[cfg(windows)]
+impl AppState {
+    // Caller serializes against host, logout, quota and network changes.
+    fn switch_unlock(&self, enabled: bool) -> Result<(), String> {
+        let host_on = self.config.lock().unwrap().host_enabled;
+        if enabled && (self.paths.is_portable || !host_on || self.is_quitting.load(Ordering::SeqCst)) {
+            return Err("请先使用 Windows 安装版接入网络并开启本机访问".into());
+        }
+        let mut host = self.host.lock().unwrap();
+        if enabled == host.unlock_active() {
+            return Ok(());
+        }
+        let result = if enabled {
+            host.enable_unlock()
+        } else if host.stop(false) {
+            Ok(())
+        } else {
+            Err("未确认锁屏服务停止，请重试".into())
+        };
+        let restore = host_on && !host.unlock_active() && !self.is_quitting.load(Ordering::SeqCst);
+        drop(host);
+        if restore {
+            let normal = self.start_host_attached();
+            if !normal.ok {
+                return Err(format!("恢复普通远控失败：{}", normal.reason));
+            }
+        }
+        result
+    }
+}
+
+#[tauri::command]
+async fn toggle_remote_unlock(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("仅允许本机主窗口操作".into());
+    }
+    #[cfg(windows)]
+    {
+        let _guard = state.host_change.lock().await;
+        if enabled {
+            let raw = state.fetch_status_raw(Duration::from_secs(3)).await?;
+            if parse_status(&raw).map_err(|e| e.to_string())?.backend_state != "Running"
+                || !host_health_check(Duration::from_millis(800)).await
+            {
+                return Err("请等待网络和普通远控服务就绪".into());
+            }
+        }
+        let app = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || app.switch_unlock(enabled))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, enabled);
+        Err("仅支持 Windows 安装版".into())
+    }
 }
 
 #[tauri::command]
@@ -2368,6 +2434,8 @@ fn install_crash_hook() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    core::unlock::run_helper_if_requested();
     install_crash_hook();
 
     let result = tauri::Builder::default()
@@ -2394,19 +2462,11 @@ pub fn run() {
                 resolve_relay_limit_bytes(),
             );
 
-            let mut host_env = HashMap::new();
-            host_env.insert(
-                "SYREMOTE_TAILSCALE_CLI".to_string(),
-                paths.tailscale_cli.to_string_lossy().to_string(),
+            let host_env = core::host::host_environment(
+                &paths.tailscale_cli,
+                &paths.tailscaled,
+                &paths.socket_path(),
             );
-            host_env.insert("SYREMOTE_TAILSCALE_SOCKET".to_string(), paths.socket_path());
-            host_env.insert(
-                "SYREMOTE_TAILSCALED_EXE".to_string(),
-                paths.tailscaled.to_string_lossy().to_string(),
-            );
-            host_env.insert("SYREMOTE_DISABLE_UPDATER".to_string(), "1".to_string());
-            host_env.insert("SYREMOTE_HIDE_TRAY".to_string(), "1".to_string());
-
             let host = HostManager::new(
                 paths.host_exe.clone(),
                 host_env,
@@ -2469,6 +2529,7 @@ pub fn run() {
             set_exit_node,
             toggle_advertise_exit_node,
             toggle_host,
+            toggle_remote_unlock,
             open_device,
             start_service,
             open_mac_privacy,

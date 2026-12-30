@@ -1,6 +1,6 @@
 use crate::core::tailscale::HOST_LOCAL_PORT;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -11,6 +11,38 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Keep the normal host and the Windows service on the same private network.
+pub fn host_environment(cli: &Path, daemon: &Path, socket: &str) -> HashMap<String, String> {
+    HashMap::from([
+        (
+            "SYREMOTE_TAILSCALE_CLI".into(),
+            cli.to_string_lossy().into_owned(),
+        ),
+        ("SYREMOTE_TAILSCALE_SOCKET".into(), socket.into()),
+        (
+            "SYREMOTE_TAILSCALED_EXE".into(),
+            daemon.to_string_lossy().into_owned(),
+        ),
+        ("SYREMOTE_DISABLE_UPDATER".into(), "1".into()),
+        ("SYREMOTE_HIDE_TRAY".into(), "1".into()),
+    ])
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn service_environment(vendor: &Path) -> Vec<u16> {
+    let env = host_environment(
+        &vendor.join("tailscale").join("tailscale.exe"),
+        &vendor.join("tailscale").join("tailscaled.exe"),
+        crate::core::service::SOCKET_PIPE,
+    );
+    let mut entries: Vec<_> = env
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    entries.sort();
+    entries.join("\0").encode_utf16().chain([0, 0]).collect()
+}
+
 #[derive(Debug)]
 pub struct HostManager {
     host_exe: PathBuf,
@@ -18,6 +50,8 @@ pub struct HostManager {
     log_file: Option<PathBuf>,
     child: Option<Child>,
     started_by_us: bool,
+    #[cfg(windows)]
+    unlock: Option<super::unlock::Session>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,10 +94,49 @@ impl HostManager {
             log_file,
             child: None,
             started_by_us: false,
+            #[cfg(windows)]
+            unlock: None,
         }
     }
 
+    pub fn unlock_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.unlock
+                .as_ref()
+                .is_some_and(super::unlock::Session::alive)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn enable_unlock(&mut self) -> Result<(), String> {
+        if self.unlock_active() {
+            return Ok(());
+        }
+        if !self.is_running() || !self.stop(false) {
+            return Err("无法切换普通远控进程，请重新开启本机访问".into());
+        }
+        let session = super::unlock::Session::launch(&self.host_exe)?;
+        let result = session.wait_ready();
+        self.unlock = Some(session);
+        if result.is_err() && !self.stop(false) {
+            return Err("锁屏服务尚未退出，请关闭本机确认框后重试".into());
+        }
+        result
+    }
+
     pub fn is_running(&mut self) -> bool {
+        #[cfg(windows)]
+        if self.unlock.is_some() {
+            if self.unlock_active() {
+                return true;
+            }
+            self.unlock = None;
+        }
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return true,
@@ -144,6 +217,14 @@ impl HostManager {
     }
 
     pub fn stop(&mut self, force: bool) -> bool {
+        #[cfg(windows)]
+        if let Some(session) = &self.unlock {
+            if !session.stop() {
+                return false;
+            }
+            self.unlock = None;
+            return true;
+        }
         if !force && !self.started_by_us {
             return true;
         }
@@ -235,6 +316,24 @@ pub async fn host_health_check(timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::host_launch_args;
+
+    #[test]
+    fn service_uses_only_bundled_host_environment() {
+        let root = std::path::Path::new("Program Files")
+            .join("远程")
+            .join("vendor");
+        let encoded = super::service_environment(&root);
+        let text = String::from_utf16(&encoded).unwrap();
+        let entries: Vec<_> = text.strip_suffix("\0\0").unwrap().split('\0').collect();
+        assert_eq!(entries.len(), 5);
+        for (key, value) in super::host_environment(
+            &root.join("tailscale").join("tailscale.exe"),
+            &root.join("tailscale").join("tailscaled.exe"),
+            crate::core::service::SOCKET_PIPE,
+        ) {
+            assert!(entries.contains(&format!("{key}={value}").as_str()));
+        }
+    }
 
     #[test]
     fn stop_without_child_or_exe_reports_stopped() {

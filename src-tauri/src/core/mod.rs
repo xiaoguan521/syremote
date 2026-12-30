@@ -7,3 +7,6 @@ pub mod service;
 pub mod tailscale;
 pub mod updater;
 pub mod winjob;
+
+#[cfg(windows)]
+pub mod unlock;

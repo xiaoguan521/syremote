@@ -305,6 +305,15 @@
               <span class="access-state-hint" id="access-state-hint"></span>
             </div>
 
+            <div id="win-unlock-row" hidden>
+              <label class="access-switch-row" for="toggle-win-unlock">
+                <span class="access-switch-label">允许锁屏远程控制</span>
+                <input type="checkbox" id="toggle-win-unlock" class="sr-switch-input" aria-describedby="win-unlock-hint" />
+                <span class="sr-switch-track" aria-hidden="true"><span class="sr-switch-thumb"></span></span>
+              </label>
+              <p class="access-desc" id="win-unlock-hint" role="status"></p>
+            </div>
+
             <div class="mac-perm-hint hidden" id="mac-perm-hint">
               仅允许别人控制这台 Mac 时需要以下权限。打开内置 TailRemote 申请权限，按系统提示允许录屏和辅助功能。若系统要求，请退出并重新启动对应应用。
               <div class="access-ready-actions">

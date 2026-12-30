@@ -1181,6 +1181,17 @@ summary:focus-visible {
   margin-top: 2px;
 }
 
+#win-unlock-row {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+#toggle-win-unlock:disabled + .sr-switch-track {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .access-switch-row,
 .setting-switch-row {
   display: flex;
