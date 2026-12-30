@@ -20,7 +20,8 @@ use crate::core::tailscale::{
     validate_viewer_url, DeviceEntry, EnrollOptions, ParsedEnroll, ProbeResult, TailscaleStatus,
 };
 use crate::core::updater::{
-    check_github_release, download_verified_portable_update, launch_windows_portable_swap,
+    check_github_release, current_macos_app_bundle, download_verified_portable_update,
+    launch_macos_app_swap, launch_windows_installer, launch_windows_portable_swap,
     open_release_in_browser, UpdateCheckResult, DEFAULT_RELEASES_API,
 };
 use crate::core::winjob::WindowsJobObject;
@@ -2140,38 +2141,93 @@ async fn install_update(
         });
     }
 
-    let Some(target_portable_exe) = state.paths.portable_exe.clone() else {
-        open_release_in_browser(&check.release_url).map_err(|e| e.to_string())?;
+    let updates_dir = state.paths.data_dir.join("updates");
+
+    if let Some(target_portable_exe) = state.paths.portable_exe.clone() {
+        let pending = download_verified_portable_update(&state.http_client, &check, &updates_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        launch_windows_portable_swap(&pending, &target_portable_exe, std::process::id())
+            .map_err(|e| e.to_string())?;
+
+        state.is_quitting.store(true, Ordering::SeqCst);
+        state.cleanup_on_quit(&app);
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            app_clone.exit(0);
+        });
+
         return Ok(InstallUpdateResult {
             started: true,
-            mode: "browser".into(),
-            message: format!(
-                "已在浏览器打开 v{} 发布页，请下载对应安装包覆盖升级",
-                check.latest_version
-            ),
+            mode: "portable".into(),
+            message: format!("已校验 SHA-256，正在更新至 v{} 并重启...", check.latest_version),
         });
-    };
+    }
 
-    let updates_dir = state.paths.data_dir.join("updates");
-    let pending = download_verified_portable_update(&state.http_client, &check, &updates_dir)
-        .await
-        .map_err(|e| e.to_string())?;
+    if check.mode == "installer" && cfg!(target_os = "windows") {
+        let pending = download_verified_portable_update(&state.http_client, &check, &updates_dir)
+            .await
+            .map_err(|e| e.to_string())?;
 
-    launch_windows_portable_swap(&pending, &target_portable_exe, std::process::id())
-        .map_err(|e| e.to_string())?;
+        launch_windows_installer(&pending).map_err(|e| e.to_string())?;
 
-    state.is_quitting.store(true, Ordering::SeqCst);
-    state.cleanup_on_quit(&app);
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        app_clone.exit(0);
-    });
+        state.is_quitting.store(true, Ordering::SeqCst);
+        state.cleanup_on_quit(&app);
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            app_clone.exit(0);
+        });
 
+        return Ok(InstallUpdateResult {
+            started: true,
+            mode: "installer".into(),
+            message: format!("已校验 SHA-256，正在启动 v{} 安装程序...", check.latest_version),
+        });
+    }
+
+    if check.mode == "macos-app" && cfg!(target_os = "macos") {
+        if let Some(target_app) = current_macos_app_bundle() {
+            let writable = target_app
+                .parent()
+                .map(|p| std::fs::metadata(p).map(|m| !m.permissions().readonly()).unwrap_or(false))
+                .unwrap_or(false);
+            if writable {
+                let pending =
+                    download_verified_portable_update(&state.http_client, &check, &updates_dir)
+                        .await
+                        .map_err(|e| e.to_string())?;
+
+                launch_macos_app_swap(&pending, &target_app, std::process::id())
+                    .map_err(|e| e.to_string())?;
+
+                state.is_quitting.store(true, Ordering::SeqCst);
+                state.cleanup_on_quit(&app);
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    app_clone.exit(0);
+                });
+
+                return Ok(InstallUpdateResult {
+                    started: true,
+                    mode: "macos-app".into(),
+                    message: format!("已校验 SHA-256，正在替换更新至 v{} 并重启...", check.latest_version),
+                });
+            }
+        }
+    }
+
+    open_release_in_browser(&check.release_url).map_err(|e| e.to_string())?;
     Ok(InstallUpdateResult {
         started: true,
-        mode: "portable".into(),
-        message: format!("已校验 SHA-256，正在更新至 v{} 并重启...", check.latest_version),
+        mode: "browser".into(),
+        message: format!(
+            "已在浏览器打开 v{} 发布页，请下载对应安装包覆盖升级",
+            check.latest_version
+        ),
     })
 }
 

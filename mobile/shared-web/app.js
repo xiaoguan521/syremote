@@ -1884,6 +1884,98 @@ function setupEvents() {
     }
   });
 
+  const checkUpdateBtn = $('btn-mobile-check-update');
+  const installUpdateBtn = $('btn-mobile-install-update');
+  const updateStatusEl = $('mobile-update-status');
+  if (checkUpdateBtn && installUpdateBtn && updateStatusEl) {
+    let lastMobileUpdate = null;
+    const compareSemver = (cur, lat) => {
+      const p = (v) => String(v || '').trim().replace(/^[vV]/, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+      const a = p(cur);
+      const b = p(lat);
+      for (let i = 0; i < Math.max(a.length, b.length, 3); i += 1) {
+        if ((b[i] || 0) !== (a[i] || 0)) return (b[i] || 0) > (a[i] || 0);
+      }
+      return false;
+    };
+    const isAllowedReleaseUrl = (raw) => {
+      try {
+        const u = new URL(String(raw || ''));
+        return u.protocol === 'https:' && u.hostname === 'github.com' && u.pathname.startsWith('/xiaoguan521/syremote/releases/');
+      } catch {
+        return false;
+      }
+    };
+    checkUpdateBtn.addEventListener('click', async () => {
+      checkUpdateBtn.disabled = true;
+      updateStatusEl.textContent = '正在检查...';
+      try {
+        let res;
+        if (platform === 'android' && window.SyRemoteAndroid && typeof window.SyRemoteAndroid.checkUpdateAsync === 'function') {
+          res = await callAndroidAsync('checkUpdateAsync');
+          if (typeof res === 'string') res = JSON.parse(res || '{}');
+        } else {
+          const curText = ($('about-version')?.textContent || 'v0.0.0').replace(/^[vV]/, '');
+          const resp = await fetch('https://api.github.com/repos/xiaoguan521/syremote/releases/latest', {
+            headers: { Accept: 'application/vnd.github+json' },
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const rel = await resp.json();
+          const latestVersion = String(rel.tag_name || '').replace(/^[vV]/, '');
+          res = {
+            currentVersion: curText,
+            latestVersion,
+            updateAvailable: compareSemver(curText, latestVersion),
+            releaseUrl: rel.html_url || '',
+            mode: 'browser',
+          };
+        }
+        lastMobileUpdate = res;
+        if (res.updateAvailable) {
+          updateStatusEl.textContent = `发现 v${res.latestVersion}`;
+          installUpdateBtn.textContent = res.mode === 'android-apk' ? '下载并更新' : '前往下载';
+          installUpdateBtn.hidden = false;
+          showToast(`发现新版本 v${res.latestVersion}`);
+        } else {
+          updateStatusEl.textContent = `已是最新 (v${res.currentVersion})`;
+          installUpdateBtn.hidden = true;
+          showToast('当前已是最新版本');
+        }
+      } catch (err) {
+        updateStatusEl.textContent = `检查失败`;
+        showToast(`检查更新失败: ${err.message || err}`);
+      } finally {
+        checkUpdateBtn.disabled = false;
+      }
+    });
+    installUpdateBtn.addEventListener('click', async () => {
+      if (!lastMobileUpdate) return;
+      if (platform === 'android' && lastMobileUpdate.mode === 'android-apk') {
+        installUpdateBtn.disabled = true;
+        installUpdateBtn.textContent = '下载校验中...';
+        try {
+          const out = await callAndroidAsync(
+            'installUpdateAsync',
+            lastMobileUpdate.downloadUrl || '',
+            lastMobileUpdate.checksumsUrl || '',
+            lastMobileUpdate.assetName || ''
+          );
+          const parsed = typeof out === 'string' ? JSON.parse(out || '{}') : out;
+          showToast((parsed && parsed.message) || '正在调起系统安装器', 5000);
+        } catch (err) {
+          showToast(`更新失败: ${err.message || err}`, 5000);
+        } finally {
+          installUpdateBtn.disabled = false;
+          installUpdateBtn.textContent = '下载并更新';
+        }
+      } else if (isAllowedReleaseUrl(lastMobileUpdate.releaseUrl)) {
+        window.open(lastMobileUpdate.releaseUrl, '_blank', 'noopener');
+      } else {
+        showToast('发布页地址无效');
+      }
+    });
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh(false);
   });

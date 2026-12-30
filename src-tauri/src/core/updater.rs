@@ -136,10 +136,16 @@ pub async fn check_github_release(
         .map(|a| a.browser_download_url.clone());
 
     let preferred_asset = if cfg!(target_os = "macos") {
-        release.assets.iter().find(|a| {
-            let lower = a.name.to_ascii_lowercase();
-            lower.ends_with("-macos-arm64.dmg") || lower.ends_with("-macos-arm64.app.zip")
-        })
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-arm64.app.zip"))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-arm64.dmg"))
+            })
     } else if is_portable {
         release.assets.iter().find(|a| {
             let lower = a.name.to_ascii_lowercase();
@@ -152,6 +158,25 @@ pub async fn check_github_release(
         })
     };
 
+    let mode = match preferred_asset {
+        Some(asset) if cfg!(target_os = "macos") => {
+            if asset.name.to_ascii_lowercase().ends_with(".app.zip")
+                && current_macos_app_bundle().is_some()
+            {
+                "macos-app"
+            } else {
+                "browser"
+            }
+        }
+        Some(_) if is_portable => "portable",
+        Some(asset) if cfg!(target_os = "windows")
+            && asset.name.to_ascii_lowercase().ends_with(".exe") =>
+        {
+            "installer"
+        }
+        _ => "browser",
+    };
+
     Ok(UpdateCheckResult {
         current_version: current_version.to_string(),
         latest_version,
@@ -161,11 +186,7 @@ pub async fn check_github_release(
         asset_name: preferred_asset.map(|a| a.name.clone()),
         download_url: preferred_asset.map(|a| a.browser_download_url.clone()),
         checksums_url,
-        mode: if is_portable {
-            "portable".into()
-        } else {
-            "installed".into()
-        },
+        mode: mode.into(),
     })
 }
 
@@ -334,6 +355,108 @@ pub fn launch_windows_portable_swap(
     _current_pid: u32,
 ) -> Result<(), UpdateError> {
     Err(UpdateError::NotPortable)
+}
+
+/// Launches a downloaded Windows NSIS installer executable.
+#[cfg(target_os = "windows")]
+pub fn launch_windows_installer(installer_exe: &Path) -> Result<(), UpdateError> {
+    std::process::Command::new(installer_exe)
+        .spawn()
+        .map_err(|e| UpdateError::Io(e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn launch_windows_installer(_installer_exe: &Path) -> Result<(), UpdateError> {
+    Err(UpdateError::Io("Windows installer is only supported on Windows".into()))
+}
+
+/// Returns the enclosing `.app` bundle path when running inside a macOS app bundle.
+pub fn current_macos_app_bundle() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    // Typical path: /Applications/SyRemote.app/Contents/MacOS/SyRemote
+    let macos_dir = exe.parent()?;
+    let contents_dir = macos_dir.parent()?;
+    let app_dir = contents_dir.parent()?;
+    if macos_dir.file_name()?.to_str()? == "MacOS"
+        && contents_dir.file_name()?.to_str()? == "Contents"
+        && app_dir.extension()?.to_str()? == "app"
+    {
+        return Some(app_dir.to_path_buf());
+    }
+    None
+}
+
+/// Schedules an atomic `.app` bundle swap on macOS after the current process exits.
+#[cfg(target_os = "macos")]
+pub fn launch_macos_app_swap(
+    pending_zip: &Path,
+    target_app: &Path,
+    current_pid: u32,
+) -> Result<(), UpdateError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script_path = pending_zip.with_extension("update.sh");
+    let stage_dir = pending_zip.with_extension("stage");
+    let script = format!(
+        "#!/bin/sh\n\
+         set -e\n\
+         PID=\"{pid}\"\n\
+         ZIP=\"{zip}\"\n\
+         STAGE=\"{stage}\"\n\
+         TARGET=\"{target}\"\n\
+         while kill -0 \"$PID\" 2>/dev/null; do\n\
+           sleep 0.5\n\
+         done\n\
+         rm -rf \"$STAGE\"\n\
+         mkdir -p \"$STAGE\"\n\
+         ditto -x -k \"$ZIP\" \"$STAGE\"\n\
+         NEW_APP=$(find \"$STAGE\" -maxdepth 2 -name '*.app' | head -n 1)\n\
+         if [ -z \"$NEW_APP\" ]; then\n\
+           exit 1\n\
+         fi\n\
+         rm -rf \"$TARGET\"\n\
+         ditto \"$NEW_APP\" \"$TARGET\"\n\
+         xattr -dr com.apple.quarantine \"$TARGET\" 2>/dev/null || true\n\
+         open \"$TARGET\"\n\
+         rm -rf \"$STAGE\" \"$ZIP\" \"$0\"\n",
+        pid = current_pid,
+        zip = shell_escape_double(&pending_zip.to_string_lossy()),
+        stage = shell_escape_double(&stage_dir.to_string_lossy()),
+        target = shell_escape_double(&target_app.to_string_lossy()),
+    );
+    std::fs::write(&script_path, script).map_err(|e| UpdateError::Io(e.to_string()))?;
+    let mut perms = std::fs::metadata(&script_path)
+        .map_err(|e| UpdateError::Io(e.to_string()))?
+        .permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms).map_err(|e| UpdateError::Io(e.to_string()))?;
+
+    std::process::Command::new("/bin/sh")
+        .arg(&script_path)
+        .spawn()
+        .map_err(|e| UpdateError::Io(e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn shell_escape_double(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn launch_macos_app_swap(
+    _pending_zip: &Path,
+    _target_app: &Path,
+    _current_pid: u32,
+) -> Result<(), UpdateError> {
+    Err(UpdateError::Io("macOS app swap is only supported on macOS".into()))
 }
 
 #[cfg(test)]

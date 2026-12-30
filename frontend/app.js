@@ -1632,6 +1632,7 @@ async function runUpdateCheck(silent = false) {
     state.lastUpdateCheck = res;
     if (res.updateAvailable) {
       statusEl.textContent = `发现新版本 v${res.latestVersion}`;
+      installBtn.textContent = res.mode === 'browser' ? '前往下载' : '下载并更新';
       installBtn.classList.remove('hidden');
       navDot.classList.remove('hidden');
       if (!silent) showToast(`发现新版本 v${res.latestVersion}`);
@@ -2397,19 +2398,20 @@ function setupEvents() {
   $('btn-check-update').addEventListener('click', () => runUpdateCheck(false));
   $('btn-install-update').addEventListener('click', async () => {
     const btn = $('btn-install-update');
+    const isBrowser = state.lastUpdateCheck?.mode === 'browser';
     btn.disabled = true;
-    btn.textContent = '下载中...';
+    btn.textContent = isBrowser ? '打开中...' : '下载中...';
     try {
       const res = await invoke('install_update');
       showToast(res.message || '已开始更新', 5000);
-      if (!res.started || res.mode !== 'portable') {
+      if (!res.started || res.mode === 'browser') {
         btn.disabled = false;
-        btn.textContent = '下载并更新';
+        btn.textContent = state.lastUpdateCheck?.mode === 'browser' ? '前往下载' : '下载并更新';
       }
     } catch (err) {
       showToast(`更新失败: ${stripErrorPrefix(err)}`, 5000);
       btn.disabled = false;
-      btn.textContent = '下载并更新';
+      btn.textContent = state.lastUpdateCheck?.mode === 'browser' ? '前往下载' : '下载并更新';
     }
   });
 
