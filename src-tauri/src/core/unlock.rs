@@ -48,6 +48,16 @@ impl Drop for Handle {
     }
 }
 
+fn strip_verbatim(s: &str) -> &str {
+    s.strip_prefix(r"\\?\").unwrap_or(s)
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let a = a.to_string_lossy();
+    let b = b.to_string_lossy();
+    strip_verbatim(&a).eq_ignore_ascii_case(strip_verbatim(&b))
+}
+
 fn installation() -> io::Result<(PathBuf, PathBuf)> {
     let mut buf = [0u16; 260];
     if unsafe { SHGetFolderPathW(0, CSIDL_PROGRAM_FILES as i32, 0, 0, buf.as_mut_ptr()) } != 0 {
@@ -117,10 +127,7 @@ impl Session {
     pub fn launch(host: &Path) -> Result<Self, String> {
         let (exe, vendor) =
             installation().map_err(|_| "请使用默认 Program Files 目录下的 SyRemote 安装版")?;
-        if !host
-            .as_os_str()
-            .eq_ignore_ascii_case(vendor.join(r"tailremote\TailRemote.exe").as_os_str())
-        {
+        if !same_path(host, &vendor.join(r"tailremote\TailRemote.exe")) {
             return Err("安装目录与本机远控组件不匹配".into());
         }
         let stop = new_event("stop").map_err(|e| e.to_string())?;
@@ -311,8 +318,7 @@ fn supervise(pid: u32) -> io::Result<()> {
         check(ProcessIdToSessionId(std::process::id(), &mut own))?;
         if session != own
             || session != WTSGetActiveConsoleSessionId()
-            || !String::from_utf16_lossy(&buf[..len as usize])
-                .eq_ignore_ascii_case(&exe.to_string_lossy())
+            || !same_path(Path::new(&String::from_utf16_lossy(&buf[..len as usize])), &exe)
         {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
@@ -437,5 +443,17 @@ mod tests {
         .unwrap();
         drop(session);
         assert_eq!(unsafe { WaitForSingleObject(observer.0, 0) }, WAIT_OBJECT_0);
+    }
+
+    #[test]
+    fn same_path_ignores_windows_verbatim_prefix() {
+        assert!(same_path(
+            Path::new(r"\\?\C:\Program Files\SyRemote\_up_\vendor\tailremote\TailRemote.exe"),
+            Path::new(r"C:\Program Files\SyRemote\_up_\vendor\tailremote\TailRemote.exe"),
+        ));
+        assert!(!same_path(
+            Path::new(r"\\?\C:\Users\demo\SyRemote\vendor\tailremote\TailRemote.exe"),
+            Path::new(r"C:\Program Files\SyRemote\_up_\vendor\tailremote\TailRemote.exe"),
+        ));
     }
 }
