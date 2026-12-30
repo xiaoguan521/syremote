@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/ipn/store"
 	"tailscale.com/net/netmon"
+	"tailscale.com/net/tsaddr"
 	"tailscale.com/net/tsdial"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsd"
@@ -77,9 +77,10 @@ type StatusDTO struct {
 
 // MobileConfigDTO holds user preferences exposed to the mobile web UI.
 type MobileConfigDTO struct {
-	LoginServer string `json:"loginServer"`
-	Hostname    string `json:"hostname"`
-	ExitNode    string `json:"exitNode"`
+	LoginServer  string `json:"loginServer"`
+	Hostname     string `json:"hostname"`
+	ExitNode     string `json:"exitNode"`
+	ExitAllowLAN bool   `json:"exitAllowLan"`
 }
 
 // DevicesResponseDTO is returned by GetDevicesJSON to the mobile web UI.
@@ -109,7 +110,6 @@ type engineRuntime struct {
 	initialized  bool
 	loginServer  string
 	hostname     string
-	exitNode     string
 	quotaTripped bool
 }
 
@@ -407,7 +407,9 @@ func Enroll(loginServer string, authKey string, hostname string) error {
 	prefs.WantRunning = true
 	prefs.CorpDNS = true
 	prefs.RouteAll = true
-	prefs.ExitNodeAllowLANAccess = true
+	if prefs.ExitNodeID == "" && !prefs.ExitNodeIP.IsValid() {
+		prefs.ExitNodeAllowLANAccess = false
+	}
 	if cleanHost != "" {
 		prefs.Hostname = cleanHost
 	}
@@ -507,44 +509,51 @@ func Logout() error {
 	return err
 }
 
-// SetExitNode selects or clears the active exit node by IP or DNS name.
-func SetExitNode(target string) error {
-	rt.mu.Lock()
-	lb := rt.backend
-	rt.mu.Unlock()
-	if lb == nil {
-		return errors.New("backend not initialized")
-	}
+func canExit(p *ipnstate.PeerStatus) bool {
+	return p.ExitNodeOption || (p.AllowedIPs != nil && tsaddr.ContainsExitRoutes(*p.AllowedIPs))
+}
 
-	clean := strings.TrimSpace(target)
-	prefs := ipn.NewPrefs()
-	if cur := lb.Prefs(); cur.Valid() {
-		prefs = cur.AsStruct()
+// Validate the selected identity against the current network map, independently
+// of remote desktop availability. Clearing must also work for vanished peers.
+func exitPrefs(st *ipnstate.Status, id, publicKey string, allowLAN bool) (*ipn.MaskedPrefs, error) {
+	mp := &ipn.MaskedPrefs{ExitNodeIDSet: true, ExitNodeIPSet: true, ExitNodeAllowLANAccessSet: true}
+	if id == "" {
+		return mp, nil
 	}
-	prefs.ExitNodeID = ""
-	prefs.ExitNodeIP = netip.Addr{}
-	if clean != "" {
-		st := lb.Status()
-		if err := prefs.SetExitNodeIP(clean, st); err != nil {
-			return err
+	if st == nil || st.BackendState != "Running" || st.Self == nil || string(st.Self.ID) == id {
+		return nil, errors.New("请先连接组网并选择其他设备")
+	}
+	for _, peer := range st.Peer {
+		if peer != nil && string(peer.ID) == id && !peer.PublicKey.IsZero() && peer.PublicKey.String() == publicKey && peer.Online && canExit(peer) {
+			mp.ExitNodeID = peer.ID
+			mp.ExitNodeAllowLANAccess = allowLAN
+			return mp, nil
 		}
 	}
-	mp := &ipn.MaskedPrefs{
-		Prefs: ipn.Prefs{
-			ExitNodeID:             prefs.ExitNodeID,
-			ExitNodeIP:             prefs.ExitNodeIP,
-			ExitNodeAllowLANAccess: true,
-		},
-		ExitNodeIDSet:             true,
-		ExitNodeIPSet:             true,
-		ExitNodeAllowLANAccessSet: true,
+	return nil, errors.New("出口节点离线或状态已变化，请刷新后重试")
+}
+
+// SetExitNode applies a verified peer selection or clears both exit settings.
+func SetExitNode(id, publicKey string, allowLAN bool) error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	rt.mu.Lock()
+	lb, active := rt.backend, rt.vpnActive
+	rt.mu.Unlock()
+	if lb == nil || (id != "" && !active) {
+		return errors.New("VPN 尚未连接")
 	}
-	if _, err := lb.EditPrefs(mp); err != nil {
+	mp, err := exitPrefs(lb.Status(), id, publicKey, allowLAN)
+	if err != nil {
 		return err
 	}
-	rt.mu.Lock()
-	rt.exitNode = clean
-	rt.mu.Unlock()
+	updated, err := lb.EditPrefs(mp)
+	if err != nil {
+		return err
+	}
+	if !updated.Valid() || updated.ExitNodeID() != mp.ExitNodeID || updated.ExitNodeAllowLANAccess() != mp.ExitNodeAllowLANAccess {
+		return errors.New("出口节点设置未生效，请检查网络策略")
+	}
 	return nil
 }
 
@@ -603,7 +612,7 @@ func peerToDTO(p *ipnstate.PeerStatus) NodeInfoDTO {
 		RxBytes:        p.RxBytes,
 		TxBytes:        p.TxBytes,
 		LastSeen:       lastSeen,
-		ExitNodeOption: p.ExitNodeOption,
+		ExitNodeOption: canExit(p),
 		ExitNode:       p.ExitNode,
 		Tags:           tags,
 	}
@@ -619,7 +628,6 @@ func GetDevicesJSON() (string, error) {
 	cfg := MobileConfigDTO{
 		LoginServer: rt.loginServer,
 		Hostname:    rt.hostname,
-		ExitNode:    rt.exitNode,
 	}
 	rt.mu.Unlock()
 
@@ -643,6 +651,14 @@ func GetDevicesJSON() (string, error) {
 		resp.Error = "status unavailable"
 		b, _ := json.Marshal(resp)
 		return string(b), nil
+	}
+
+	if prefs := lb.Prefs(); prefs.Valid() {
+		resp.Config.ExitNode = string(prefs.ExitNodeID())
+		if resp.Config.ExitNode == "" && prefs.ExitNodeIP().IsValid() {
+			resp.Config.ExitNode = prefs.ExitNodeIP().String()
+		}
+		resp.Config.ExitAllowLAN = prefs.ExitNodeAllowLANAccess()
 	}
 
 	var selfDTO *NodeInfoDTO

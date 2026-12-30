@@ -97,6 +97,9 @@ const state = {
   refreshing: false,
   offlineOpen: false,
   selectedDevice: null,
+  exitEdit: null,
+  exitBusy: false,
+  refreshAfterExit: false,
   themeChoice: 'system',
   currentTab: 'tab-devices',
   meSub: null,
@@ -156,11 +159,6 @@ const nativeBridge = {
         .then((raw) => (typeof raw === 'string' ? JSON.parse(raw || '{}') : raw));
     }
     return Promise.resolve({ reachable: false, url: fallbackUrl || '' });
-  },
-  setExitNode(target) {
-    if (window.SyRemoteAndroid && typeof window.SyRemoteAndroid.setExitNode === 'function') {
-      window.SyRemoteAndroid.setExitNode(String(target || ''));
-    }
   },
 };
 
@@ -242,6 +240,10 @@ function getAndroidHelperIdentity() {
 }
 
 function bumpContextEpoch() {
+  state.exitEdit = null;
+  state.exitBusy = false;
+  state.refreshAfterExit = false;
+  if ($('exit-dialog').open) $('exit-dialog').close();
   state.vpnPending = false;
   state.vpnBackend = '';
   state.vpnEvents = [];
@@ -258,6 +260,7 @@ function isProEnabled() {
 
 function applyProVisibility() {
   const pro = isProEnabled();
+  renderExitEntry();
   document.querySelectorAll('[data-pro-feature="true"]').forEach((el) => {
     el.hidden = !pro;
   });
@@ -613,6 +616,118 @@ async function connectDevice(device) {
   }
 }
 
+function peerLabel(d) {
+  return findVerifiedOwnedAccountDevice(d)?.displayName || d.hostName || d.dnsName || d.ipv4 || '未命名设备';
+}
+
+function currentExit(d) {
+  if (platform !== 'android') return false;
+  const target = state.config?.exitNode;
+  return target ? [String(d.id), d.ipv4, d.ipv6].includes(target) : Boolean(d.exitNode);
+}
+
+function exitCandidate(d) {
+  return d.online && d.exitNodeOption && d.id && d.publicKey && String(d.id) !== String(state.selfNode?.id);
+}
+
+function renderExitEntry() {
+  const visible = isProEnabled() && (platform === 'android' || platform === 'ios');
+  $('exit-entry').hidden = $('connection-exit').hidden = !visible;
+  if (!visible) return;
+  const current = state.devices.find(currentExit);
+  let label = '不使用';
+  if (platform === 'ios') label = '在 Tailscale 中选择';
+  else if (current) label = peerLabel(current) + (current.online ? '' : '（离线）');
+  else if (state.config?.exitNode) label = '已选节点暂不可用';
+  else if (!state.vpnRunning) label = '请先连接 VPN';
+  else label = '不使用 · ' + state.devices.filter(exitCandidate).length + ' 个可选';
+  $('exit-summary').textContent = state.exitBusy ? '正在切换…' : label;
+}
+
+function openExitPicker(preselect = null) {
+  if (!isProEnabled() || state.exitBusy) return;
+  if (platform === 'ios') {
+    showToast('请在 Tailscale 的出口节点菜单中选择或取消出口');
+    $('btn-open-tailscale').click();
+    return;
+  }
+  if (platform !== 'android') return;
+  const candidates = state.devices.filter(exitCandidate);
+  const current = state.devices.find(currentExit);
+  const selected = preselect || current;
+  const select = $('exit-select');
+  const opts = candidates.map(d => new Option(peerLabel(d) + (d.ipv4 ? ' · ' + d.ipv4 : ''), String(d.id)));
+  select.replaceChildren(new Option('不使用出口节点', ''), ...opts);
+  state.exitEdit = {
+    epoch: state.contextEpoch,
+    keys: new Map(candidates.map(d => [String(d.id), d.publicKey])),
+    previous: state.config?.exitNode || '',
+  };
+  select.value = selected && candidates.includes(selected) ? String(selected.id) : '';
+  $('exit-lan').checked = current ? Boolean(state.config?.exitAllowLan) : true;
+  $('exit-lan').disabled = !select.value;
+  $('exit-save').disabled = !candidates.length && !current && !state.config?.exitNode;
+  $('exit-error').hidden = true;
+  $('exit-note').textContent = state.config?.exitNode && !candidates.includes(current)
+    ? '已选出口不可用。请选择其他节点，或应用「不使用出口节点」恢复本机网络。'
+    : !state.vpnRunning ? '请先连接 VPN。'
+    : !candidates.length ? '暂无在线出口。请在目标电脑广播出口节点，并确认服务端已批准。'
+    : '选择后，互联网流量将经过该设备。只选择你信任的设备。';
+  $('exit-dialog').showModal();
+}
+
+async function applyExit() {
+  const edit = state.exitEdit;
+  if (!edit || edit.epoch !== state.contextEpoch || state.exitBusy || !isProEnabled() || platform !== 'android') return;
+  const id = $('exit-select').value;
+  const key = edit.keys.get(id);
+  const lan = Boolean(id && $('exit-lan').checked);
+  const error = $('exit-error');
+  if (edit.previous !== (state.config?.exitNode || '') || (id && (!state.vpnRunning || !key ||
+      !state.devices.some(p => String(p.id) === id && p.publicKey === key && exitCandidate(p))))) {
+    error.textContent = '节点状态已变化，请重新选择';
+    error.hidden = false;
+    return;
+  }
+  state.exitBusy = true;
+  $('exit-save').disabled = true;
+  error.hidden = true;
+  renderExitEntry();
+  try {
+    await callAndroidAsync('setExitNodeAsync', id, key || '', lan);
+    if (edit.epoch !== state.contextEpoch) return;
+    $('exit-dialog').close();
+    showToast(id ? '已保存出口设置，正在刷新' : '已取消出口节点');
+    if (state.refreshing) state.refreshAfterExit = true;
+    else await refresh(true);
+  } catch (err) {
+    if (edit.epoch !== state.contextEpoch) return;
+    error.textContent = err.message || '切换出口失败，请刷新后重试';
+    error.hidden = false;
+    if (!$('exit-dialog').open) showToast(error.textContent);
+  } finally {
+    if (edit.epoch === state.contextEpoch) {
+      state.exitBusy = false;
+      $('exit-save').disabled = false;
+      renderExitEntry();
+    }
+  }
+}
+
+function deviceStatusText(d) {
+  const exit = isProEnabled() && currentExit(d);
+  if (!d.online) return exit ? '离线 · 已选出口' : '离线';
+  const role = exit ? '当前出口' : isProEnabled() && d.exitNodeOption ? '可作出口' : '';
+  if (!isDeviceControllable(d)) return '在线 · ' + (role || '未检测到远控');
+  let status = '可连接';
+  if (d.probe.activeSessions > 0) {
+    const others = state.selfNode?.id && d.probe.controllerPeerIds?.some(id => String(id) !== String(state.selfNode.id));
+    status = others ? '有人使用' : '使用中';
+  } else if (d.isDirect === false) status = '中转 · 可连接';
+  else if (d.isDirect === true) status = '直连 · 可连接';
+  return role ? status + ' · ' + role : status;
+}
+
 function createDeviceRow(device) {
   const row = document.createElement('div');
   row.className = 'device-row';
@@ -638,31 +753,10 @@ function createDeviceRow(device) {
   const status = document.createElement('span');
   const dot = document.createElement('span');
   const stText = document.createElement('span');
-  if (!device.online) {
-    status.className = 'device-status offline';
-    dot.className = 'status-dot dot-gray';
-    stText.textContent = '离线';
-  } else if (!reachable) {
-    status.className = 'device-status offline';
-    dot.className = 'status-dot dot-gray';
-    stText.textContent = '暂不可达';
-  } else if (sessions > 0) {
-    status.className = 'device-status warn';
-    dot.className = 'status-dot dot-yellow';
-    stText.textContent = '有人使用';
-  } else if (device.isDirect === false) {
-    status.className = 'device-status';
-    dot.className = 'status-dot dot-green';
-    stText.textContent = '中转 · 估算';
-  } else if (device.isDirect === true) {
-    status.className = 'device-status';
-    dot.className = 'status-dot dot-green';
-    stText.textContent = '可连接';
-  } else {
-    status.className = 'device-status';
-    dot.className = 'status-dot dot-green';
-    stText.textContent = '可连接 · 通道未知';
-  }
+  const busy = reachable && sessions > 0;
+  status.className = 'device-status' + (!device.online ? ' offline' : busy ? ' warn' : '');
+  dot.className = 'status-dot ' + (!device.online ? 'dot-gray' : busy ? 'dot-yellow' : 'dot-green');
+  stText.textContent = deviceStatusText(device);
   status.append(dot, stText);
   info.append(name, status);
 
@@ -691,11 +785,13 @@ function createDeviceRow(device) {
 }
 
 function renderDevices() {
+  renderExitEntry();
   const container = $('devices-container');
   const query = ($('device-search').value || '').trim().toLowerCase();
   const showAll = isProEnabled() && Boolean($('filter-online-only') && $('filter-online-only').checked);
   const controllable = state.devices.filter(isDeviceControllable);
-  $('online-summary-text').textContent = `${controllable.length} 台可连接`;
+  const total = showAll ? state.devices.filter(d => d.online).length + ' 台在线 · ' : '';
+  $('online-summary-text').textContent = total + `${controllable.length} 台可连接`;
 
   const base = state.devices.flatMap(d => {
     const owned = findVerifiedOwnedAccountDevice(d);
@@ -914,7 +1010,7 @@ function openDetailSheet(device) {
   const reachable = isDeviceControllable(device);
   $('detail-title').textContent = device.hostName || '设备详情';
   $('detail-os').textContent = formatOsLabel(device.os);
-  $('detail-status').textContent = !device.online ? '离线' : (reachable ? '可连接' : '暂不可达');
+  $('detail-status').textContent = deviceStatusText(device);
   $('detail-ip').textContent = device.ipv4 || '-';
   $('detail-url').textContent = (device.probe && device.probe.url) || device.url || '-';
   $('detail-connect-btn').hidden = !reachable;
@@ -933,13 +1029,8 @@ function openDetailSheet(device) {
   }
 
   const exitBtn = $('detail-exit-btn');
-  const showExit = platform === 'android' && isProEnabled() && Boolean(device.exitNodeOption && device.online);
-  exitBtn.hidden = !showExit;
-  if (showExit) {
-    const cur = (state.config && state.config.exitNode) || '';
-    const isCur = cur && (cur === device.dnsName || cur === device.ipv4);
-    exitBtn.textContent = isCur ? '取消出口节点' : '设为出口节点';
-  }
+  exitBtn.hidden = !(platform === 'android' && isProEnabled() && (exitCandidate(device) || currentExit(device)));
+  exitBtn.textContent = currentExit(device) ? '管理当前出口' : '设为出口节点';
   if (!dlg.open) dlg.showModal();
 }
 
@@ -953,7 +1044,7 @@ async function refreshAndroid(epoch = state.contextEpoch) {
   if (epoch !== state.contextEpoch) return;
   state.config = res.config || {};
   state.quota = res.quota || null;
-  state.vpnRunning = Boolean(res.ok && res.vpnActive);
+  state.vpnRunning = Boolean(res.ok && res.vpnActive && (!res.status?.backendState || res.status.backendState === 'Running'));
   state.resumeVpn = Boolean(res.ok && !res.vpnActive);
   const backend = res.status?.backendState;
   state.vpnBackend = backend || '';
@@ -1006,7 +1097,9 @@ async function refreshAndroid(epoch = state.contextEpoch) {
   $('status-text').textContent = state.vpnRunning ? '网络已连接' : '未连接';
   $('me-conn-summary').textContent = state.vpnRunning ? '已连接' : '未连接';
 
-  state.devices = state.vpnRunning && Array.isArray(res.devices) ? res.devices : [];
+  state.devices = state.vpnRunning && Array.isArray(res.devices)
+    ? res.devices.filter(d => !(self?.id && String(d.id) === String(self.id)) && !(self?.publicKey && d.publicKey === self.publicKey))
+    : [];
   renderDevices();
 
   // G06: Also sync account device directory on Android so owned device actions work.
@@ -1060,6 +1153,7 @@ async function refreshIOSOrPWA(epoch = state.contextEpoch) {
           nodeKey: d.nodeKey || '',
           hostName: d.displayName || d.givenName || d.hostname || '未命名设备',
           dnsName: d.dnsName || '',
+          exitNodeOption: Boolean(d.exitNodeOption),
           os: d.os || '', // Do not fabricate 'windows' when backend omits os
           ipv4: d.ipv4 || '',
           online: Boolean(d.online),
@@ -1163,6 +1257,10 @@ async function refresh(manual = false) {
     if (state.activeRefreshEpoch === epoch) {
       state.refreshing = false;
       if (icon) icon.classList.remove('spinning');
+      if (state.refreshAfterExit) {
+        state.refreshAfterExit = false;
+        void refresh(true);
+      }
     }
   }
 }
@@ -1851,14 +1949,18 @@ function setupEvents() {
       showToast(`移除失败: ${err.message}`);
     }
   });
+  $('exit-entry').addEventListener('click', () => openExitPicker());
+  $('connection-exit').addEventListener('click', () => openExitPicker());
+  $('exit-select').addEventListener('change', () => { $('exit-lan').disabled = !$('exit-select').value; });
+  $('exit-save').addEventListener('click', applyExit);
+  $('exit-close').addEventListener('click', () => $('exit-dialog').close());
   $('detail-exit-btn').addEventListener('click', () => {
     const d = state.selectedDevice;
-    if (!d || platform !== 'android') return;
-    const cur = (state.config && state.config.exitNode) || '';
-    const isCur = cur && (cur === d.dnsName || cur === d.ipv4);
-    nativeBridge.setExitNode(isCur ? '' : (d.dnsName || d.ipv4));
+    if (!d || d.epoch !== state.contextEpoch || !isProEnabled() || platform !== 'android') return;
+    const peer = state.devices.find(p => p.id === d.id && p.publicKey === d.publicKey);
+    if (!peer || (!exitCandidate(peer) && !currentExit(peer))) return showToast('节点状态已变化，请刷新后重试');
     $('detail-dialog').close();
-    setTimeout(() => refresh(true), 800);
+    openExitPicker(peer);
   });
 
   // Rename sheet

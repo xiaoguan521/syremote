@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	tailscale.com v1.106.6
 )
@@ -42,7 +43,6 @@ require (
 	github.com/tailscale/web-client-prebuilt v0.0.0-20260917222731-e0ed2d0d0fea // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
-	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/mod v0.44.0 // indirect

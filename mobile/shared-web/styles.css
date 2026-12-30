@@ -219,6 +219,29 @@ button, input, select {
   font-weight: 600;
 }
 
+.exit-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  margin-top: 10px;
+  background: var(--bg-subtle);
+  border: 0;
+  border-radius: 11px;
+  font-size: 14px;
+}
+#exit-summary {
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--primary);
+}
+.exit-entry > span:first-child { flex-shrink: 0; }
+#connection-exit { margin-bottom: 12px; }
+#exit-note { margin: 0 0 14px; }
+
 /* Meta Status Row */
 .status-meta-row {
   display: flex;

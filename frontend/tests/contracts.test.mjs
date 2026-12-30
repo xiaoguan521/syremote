@@ -655,3 +655,23 @@ test('我的电脑仅显示可远控设备，全部组网保留探测失败或�
   h.eval("state.status.selfNode.id='11'");
   assert.equal(h.eval('visibleComputers(true).length'), 0);
 });
+
+test('桌面端允许取消离线出口，同时关闭局域网选项', async () => {
+  const calls = [];
+  const h = createDesktopHarness(async (cmd,args) => {
+    if (cmd === 'set_exit_node') calls.push(args);
+  });
+  setupDeviceActions(h);
+  h.eval(`
+    state.account.plan='pro';
+    state.config.exitNode='100.64.0.5';
+    openDeviceDetail({id:'5', ipv4:'100.64.0.5', online:false});
+  `);
+  const exit = h.getEl('detail-exit-btn');
+  assert.equal(exit.classList.contains('hidden'),false);
+  assert.equal(exit.textContent,'取消出口节点');
+  await exit.listeners.get('click')[0]();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].target,'');
+  assert.equal(calls[0].allowLan,false);
+});

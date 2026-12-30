@@ -15,7 +15,7 @@ use crate::core::service::{build_service_query_args, parse_service_status};
 use crate::core::tailscale::{
     build_advertise_exit_node_args, build_clear_exit_node_args, build_down_args,
     build_logout_args, build_serve_args, build_serve_off_args, build_set_exit_node_args,
-    build_up_args, device_urls, non_default_flags_retry_args, parse_enroll_string, parse_status,
+    build_up_args, device_urls, parse_enroll_string, parse_status,
     probe_device, redact_args, redact_sensitive_text,
     validate_viewer_url, DeviceEntry, EnrollOptions, ParsedEnroll, ProbeResult, TailscaleStatus,
 };
@@ -1147,13 +1147,7 @@ impl AppState {
             });
         }
 
-        if let Err(err) = self.run_cli(args.clone(), Duration::from_secs(60)).await {
-            if let Some(retry_args) = non_default_flags_retry_args(&args, &err) {
-                self.run_cli(retry_args, Duration::from_secs(60)).await?;
-            } else {
-                return Err(err);
-            }
-        }
+        self.run_cli(args, Duration::from_secs(60)).await?;
         self.quota.lock().unwrap().reset_for_new_enrollment("");
 
         let host_enabled = {

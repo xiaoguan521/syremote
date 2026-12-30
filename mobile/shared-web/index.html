@@ -64,6 +64,9 @@
           </span>
         </div>
 
+        <button type="button" class="exit-entry" id="exit-entry" hidden>
+          <span>出口节点</span><span id="exit-summary"></span><span aria-hidden="true">›</span>
+        </button>
         <div id="ios-network-actions" hidden>
           <button type="button" id="ios-connect" class="btn btn-secondary btn-sm">连接 Tailscale VPN</button>
           <button type="button" id="ios-settings" class="btn btn-secondary btn-sm">本地网络权限</button>
@@ -300,6 +303,7 @@
             <h1 class="page-title">连接与用量</h1>
           </div>
 
+          <button type="button" id="connection-exit" class="btn btn-secondary btn-block" hidden>设置出口节点</button>
           <div id="android-conn-card" class="surface-card" hidden>
             <details>
               <summary>网络诊断</summary>
@@ -553,6 +557,25 @@
   </dialog>
 
   <!-- iOS Helper Node Confirmation Sheet -->
+  <dialog id="exit-dialog" class="sheet-dialog" aria-labelledby="exit-title">
+    <div class="sheet-header">
+      <h2 id="exit-title">出口节点</h2>
+      <button type="button" id="exit-close" class="icon-close" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <p id="exit-note" class="muted"></p>
+      <div class="form-group">
+        <label for="exit-select">通过以下设备访问互联网</label>
+        <select id="exit-select"></select>
+      </div>
+      <label><input type="checkbox" id="exit-lan" /> 保留对手机所在局域网的访问</label>
+      <p id="exit-error" class="inline-error" role="alert" hidden></p>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" id="exit-save" class="btn btn-primary btn-block">应用</button>
+    </div>
+  </dialog>
+
   <dialog id="ios-helper-dialog" class="sheet-dialog" aria-labelledby="ios-helper-title">
     <div class="sheet-header">
       <h2 id="ios-helper-title">选择本机对应的节点</h2>

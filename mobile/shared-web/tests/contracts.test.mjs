@@ -242,7 +242,7 @@ test('R02: iOS openRemoteViewer & openTailscaleApp match Swift bridge action nam
   assert.ok(actions.some((a) => a.action === 'openTailscaleApp'), `expected openTailscaleApp, got: ${JSON.stringify(actions)}`);
 });
 
-test('R02: Android bridge aligns openRemoteViewer, requestDevicesAsync, setExitNode(1 arg) and __syremoteRefresh', async () => {
+test('R02: Android bridge aligns openRemoteViewer, requestDevicesAsync, setExitNodeAsync and __syremoteRefresh', async () => {
   const calls = [];
   let h;
   const androidBridge = {
@@ -262,8 +262,9 @@ test('R02: Android bridge aligns openRemoteViewer, requestDevicesAsync, setExitN
     openRemoteViewer: (url, title) => {
       calls.push({ method: 'openRemoteViewer', args: [url, title] });
     },
-    setExitNode: (target) => {
-      calls.push({ method: 'setExitNode', args: [target] });
+    setExitNodeAsync: (requestId, ...args) => {
+      calls.push({ method: 'setExitNodeAsync', args });
+      queueMicrotask(() => h.window.__syremoteNativeResolve(requestId, true, true));
     },
   };
 
@@ -277,11 +278,62 @@ test('R02: Android bridge aligns openRemoteViewer, requestDevicesAsync, setExitN
   assert.ok(calls.some((c) => c.method === 'openRemoteViewer'), 'should call Android openRemoteViewer');
   assert.equal(h.windowOpens.length, 0, 'Android must not fall back to window.open');
 
-  h.eval(`state.selectedDevice = { dnsName: 'exit.example.test', ipv4: '100.64.0.9' }`);
+  h.eval(`
+    state.account = { loggedIn:true, plan:'pro' };
+    state.devices = [{ id:'8', publicKey:'exit-key', online:true, exitNodeOption:true, hostName:'relay', probe:{reachable:false} }];
+    renderDevices();
+    openDetailSheet(state.devices[0]);
+  `);
+  assert.equal(h.getEl('online-summary-text').textContent, '0 台可连接');
+  assert.equal(h.getEl('detail-status').textContent, '在线 · 可作出口');
+  assert.equal(h.getEl('detail-connect-btn').hidden, true);
+  assert.equal(h.getEl('exit-entry').hidden, false);
   h.getEl('detail-exit-btn').click();
-  const exitCall = calls.find((c) => c.method === 'setExitNode');
-  assert.ok(exitCall, 'should call setExitNode');
-  assert.equal(exitCall.args.length, 1, 'Android setExitNode expects 1 argument');
+  assert.equal(h.getEl('exit-select').value, '8');
+  h.getEl('exit-lan').checked = false;
+  await h.eval('applyExit()');
+  assert.deepEqual(calls.find(c => c.method === 'setExitNodeAsync').args, ['8','exit-key',false]);
+});
+
+test('Exit selection rejects a changed key and shows native errors when clearing a lost peer', async () => {
+  const calls = [];
+  const h = createHarness({platform:'android', androidBridge:{
+    getDevicesJSON: () => JSON.stringify({ok:true,vpnActive:true,status:{backendState:'Running'},devices:[]}),
+    setExitNodeAsync: (req,...args) => {
+      calls.push(args);
+      queueMicrotask(() => h.window.__syremoteNativeResolve(req, false, '策略限制'));
+    }
+  }});
+  await flush();
+  h.eval(`
+    state.account = {loggedIn:true,plan:'free'};
+    renderExitEntry();
+  `);
+  assert.equal(h.getEl('exit-entry').hidden,true);
+  h.eval(`
+    state.account.plan='pro';
+    state.devices=[{id:'7',publicKey:'k',online:true,exitNodeOption:true},{id:'5',online:false,exitNodeOption:true}];
+    openExitPicker(state.devices[0]);
+    state.devices[0].publicKey='changed';
+  `);
+  assert.equal(h.getEl('exit-select').children.length,2);
+  await h.eval('applyExit()');
+  assert.equal(calls.length,0);
+  h.eval("state.devices=[];state.config.exitNode='7';openExitPicker()");
+  await h.eval('applyExit()');
+  assert.deepEqual(calls,[['','',false]]);
+  assert.equal(h.getEl('exit-error').textContent, '策略限制');
+  assert.equal(h.eval('state.config.exitNode'),'7');
+});
+
+test('Mobile distinguishes network, remote desktop and current exit state', async () => {
+  const h = createHarness({platform:'android',androidBridge:{getDevicesJSON:()=>JSON.stringify({ok:false})}});
+  await flush();
+  h.eval("state.account={loggedIn:true,plan:'pro'};state.config={exitNode:'5'}");
+  assert.equal(h.eval("deviceStatusText({online:true,id:'4'})"),'在线 · 未检测到远控');
+  assert.equal(h.eval("deviceStatusText({online:true,id:'5'})"),'在线 · 当前出口');
+  assert.equal(h.eval("deviceStatusText({online:false,id:'5'})"),'离线 · 已选出口');
+  assert.equal(h.eval("deviceStatusText({online:true,id:'4',probe:{reachable:true,url:'https://host.test',activeSessions:1}})"),'使用中');
 });
 
 test('R03: Android assist connect includes helperNodeId/helperNodeKey and waits for real target probe', async () => {
@@ -1022,4 +1074,19 @@ test('iOS exposes the external VPN and app settings from Devices', async () => {
   h.getEl('ios-settings').click();
   await flush();
   assert.deepEqual(actions, ['openTailscaleApp','openSettings']);
+});
+
+test('iOS Pro directs exit selection to the external VPN app', async () => {
+  const actions = [];
+  const h = createHarness({platform:'ios',iosHandler:({id,action}) => {
+    actions.push(action);
+    queueMicrotask(() => h.window.__syremoteNativeResolve(id,true,{}));
+  }});
+  await flush();
+  h.eval("state.account={loggedIn:true,plan:'pro'};renderExitEntry()");
+  assert.equal(h.getEl('connection-exit').hidden,false);
+  h.getEl('connection-exit').click();
+  await flush();
+  assert.equal(actions.at(-1),'openTailscaleApp');
+  assert.equal(h.getEl('exit-dialog').open,false);
 });

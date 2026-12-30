@@ -339,12 +339,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun setExitNode(target: String) {
+        fun setExitNodeAsync(requestId: String, nodeId: String, publicKey: String, allowLan: Boolean) {
             bgExecutor.execute {
                 try {
-                    Syremotets.setExitNode(target)
+                    Syremotets.setExitNode(nodeId, publicKey, allowLan)
+                    resolveJsPromise(requestId, true, "true")
                 } catch (e: Exception) {
                     Log.e(TAG, "SetExitNode failed", e)
+                    resolveJsPromise(requestId, false, e.message ?: "切换出口节点失败")
                 }
             }
         }

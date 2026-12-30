@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"go4.org/netipx"
 	"tailscale.com/net/dns"
 	"tailscale.com/wgengine/router"
 )
@@ -110,8 +111,25 @@ func (v *vpnFacade) buildConfigLocked() (VPNRouteConfig, bool) {
 	for _, addr := range v.rcfg.LocalAddrs {
 		out.Addresses = append(out.Addresses, addr.String())
 	}
+	// Android supports positive routes on every supported API level. Subtract
+	// LAN exceptions from the default routes only, preserving explicit VPN routes.
+	var defaults netipx.IPSetBuilder
 	for _, route := range v.rcfg.Routes {
-		out.Routes = append(out.Routes, route.String())
+		if route.Bits() == 0 && len(v.rcfg.LocalRoutes) > 0 {
+			defaults.AddPrefix(route)
+		} else {
+			out.Routes = append(out.Routes, route.String())
+		}
+	}
+	for _, local := range v.rcfg.LocalRoutes {
+		if local.IsValid() && local.Bits() > 0 {
+			defaults.RemovePrefix(local.Masked())
+		}
+	}
+	if set, err := defaults.IPSet(); err == nil {
+		for _, p := range set.Prefixes() {
+			out.Routes = append(out.Routes, p.String())
+		}
 	}
 	if v.dcfg != nil {
 		for _, ns := range v.dcfg.Nameservers {

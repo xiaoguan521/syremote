@@ -918,7 +918,7 @@ function openDeviceDetail(device) {
   $('detail-delete-btn').classList.toggle('hidden', !canManage);
 
   const exitBtn = $('detail-exit-btn');
-  const showExit = isProEnabled() && Boolean(isExitNodeOption(device) && device.online && !isSelf);
+  const showExit = isProEnabled() && !isSelf && (isCurrentExit || (device.online && isExitNodeOption(device)));
   exitBtn.classList.toggle('hidden', !showExit);
   if (showExit) exitBtn.textContent = isCurrentExit ? '取消出口节点' : '设为出口节点';
 
@@ -1068,6 +1068,7 @@ function renderExitNodeSelect(devices, currentExitNode) {
     const val = d.dnsName || d.ipv4 || '';
     if (!val) continue;
     const opt = new Option(`${d.hostName || '出口节点'}${d.online ? '' : '（离线）'}`, val);
+    opt.disabled = !d.online;
     if (isDeviceCurrentExit(d, currentExitNode)) {
       opt.selected = true;
       matched = true;
@@ -2245,11 +2246,15 @@ function setupEvents() {
   });
   $('detail-exit-btn').addEventListener('click', async () => {
     const dev = state.detailDevice;
-    if (!dev) return;
+    if (!dev || !currentDetail(dev) || !isProEnabled()) return;
     const cur = (state.config && state.config.exitNode) || '';
     const isCur = isDeviceCurrentExit(dev, cur);
+    const peer = state.devices.find(d => d.id === dev.id && d.publicKey === dev.publicKey);
+    if (!isCur && (!peer?.online || !isExitNodeOption(peer) || !(peer.dnsName || peer.ipv4))) {
+      return showToast('出口节点状态已变化，请刷新后重试');
+    }
     try {
-      await invoke('set_exit_node', { target: isCur ? '' : (dev.dnsName || dev.ipv4), allowLan: true });
+      await invoke('set_exit_node', { target: isCur ? '' : (peer.dnsName || peer.ipv4), allowLan: !isCur });
       showToast(isCur ? '已取消出口节点' : '已设为出口节点');
       detailDlg.close();
       await refresh(true);
@@ -2298,20 +2303,24 @@ function setupEvents() {
   });
 
   // Exit node & advertise (Pro)
-  $('exit-node-select').addEventListener('change', async (e) => {
+  async function changeExitNode(target) {
+    if (!isProEnabled()) return;
+    const select = $('exit-node-select');
+    const clear = $('btn-clear-exit');
+    select.disabled = clear.disabled = true;
     try {
-      await invoke('set_exit_node', { target: e.target.value || '', allowLan: true });
-      showToast(e.target.value ? '已切换出口节点' : '已取消出口节点');
+      await invoke('set_exit_node', { target, allowLan: Boolean(target) });
+      showToast(target ? '已切换出口节点' : '已取消出口节点');
       await refresh(true);
     } catch (err) {
+      renderExitNodeSelect(state.devices, state.config?.exitNode || '');
       showToast(`设置失败: ${stripErrorPrefix(err)}`);
+    } finally {
+      select.disabled = clear.disabled = false;
     }
-  });
-  $('btn-clear-exit').addEventListener('click', async () => {
-    await invoke('set_exit_node', { target: '', allowLan: true });
-    showToast('已取消出口节点');
-    await refresh(true);
-  });
+  }
+  $('exit-node-select').addEventListener('change', e => changeExitNode(e.target.value || ''));
+  $('btn-clear-exit').addEventListener('click', () => changeExitNode(''));
   $('toggle-advertise-exit').addEventListener('change', async (e) => {
     const enabled = e.target.checked;
     try {

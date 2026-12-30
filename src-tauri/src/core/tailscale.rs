@@ -337,9 +337,9 @@ pub fn build_up_args(opts: &EnrollOptions) -> Result<Vec<String>, TailscaleError
         args.push(format!("--hostname={hostname}"));
     }
     let exit_node = opts.exit_node.trim();
-    if !exit_node.is_empty() {
-        args.push(format!("--exit-node={exit_node}"));
-    }
+    // Always specify both settings. Old profiles can retain LAN access after
+    // the exit node was cleared, which makes "up" reject an omitted flag.
+    args.extend(exit_node_flags(exit_node, true));
     if opts.advertise_exit_node {
         args.push("--advertise-exit-node".to_string());
     }
@@ -427,33 +427,6 @@ fn find_key_query_param(s: &str) -> Option<(usize, usize)> {
         .min_by_key(|(i, _)| *i)
 }
 
-/// Builds a one-shot retry argument list when `tailscale up` refuses because
-/// existing non-default flags (such as `--exit-node-allow-lan-access`) were omitted.
-pub fn non_default_flags_retry_args(base_args: &[String], stderr: &str) -> Option<Vec<String>> {
-    if !stderr
-        .contains("changing settings via 'tailscale up' requires mentioning all non-default flags")
-    {
-        return None;
-    }
-
-    let mut retry = base_args.to_vec();
-    if stderr.contains("--exit-node-allow-lan-access")
-        && !retry.iter().any(|a| {
-            a == "--exit-node-allow-lan-access" || a.starts_with("--exit-node-allow-lan-access=")
-        })
-    {
-        retry.push("--exit-node-allow-lan-access=true".to_string());
-        return Some(retry);
-    }
-
-    if !retry.iter().any(|a| a == "--reset") {
-        retry.push("--reset".to_string());
-        return Some(retry);
-    }
-
-    None
-}
-
 pub fn build_serve_args(port: u16) -> Result<Vec<String>, TailscaleError> {
     if !SERVE_PORTS.contains(&port) {
         return Err(TailscaleError::InvalidInput(format!(
@@ -491,15 +464,25 @@ pub fn build_set_exit_node_args(
             "exit-node target must be a non-empty string".into(),
         ));
     }
-    let mut args = vec!["set".to_string(), format!("--exit-node={trimmed}")];
-    if allow_lan {
-        args.push("--exit-node-allow-lan-access=true".to_string());
-    }
+    let mut args = vec!["set".to_string()];
+    args.extend(exit_node_flags(trimmed, allow_lan));
     Ok(args)
 }
 
+fn exit_node_flags(target: &str, allow_lan: bool) -> [String; 2] {
+    [
+        format!("--exit-node={target}"),
+        format!(
+            "--exit-node-allow-lan-access={}",
+            allow_lan && !target.is_empty()
+        ),
+    ]
+}
+
 pub fn build_clear_exit_node_args() -> Vec<String> {
-    vec!["set".to_string(), "--exit-node=".to_string()]
+    let mut args = vec!["set".to_string()];
+    args.extend(exit_node_flags("", false));
+    args
 }
 
 pub fn build_advertise_exit_node_args(enabled: bool) -> Vec<String> {
@@ -964,15 +947,22 @@ mod tests {
     }
 
     #[test]
-    fn builds_retry_args_for_non_default_flags_error() {
-        let base = vec!["up".to_string(), "--accept-dns=true".to_string()];
-        let err = "Error: changing settings via 'tailscale up' requires mentioning all non-default flags. To proceed, either re-run your command with --reset or use: tailscale up --exit-node-allow-lan-access";
-        let retry = non_default_flags_retry_args(&base, err).unwrap();
-        assert!(retry.iter().any(|a| a == "--exit-node-allow-lan-access=true"));
-        assert!(non_default_flags_retry_args(&retry, err)
-            .unwrap()
-            .iter()
-            .any(|a| a == "--reset"));
+    fn exit_settings_are_explicit_on_clear_and_reenrollment() {
+        let clear = build_clear_exit_node_args();
+        assert_eq!(
+            clear,
+            ["set", "--exit-node=", "--exit-node-allow-lan-access=false"]
+        );
+        let mut opts = EnrollOptions::default();
+        let up = build_up_args(&opts).unwrap();
+        assert!(up.ends_with(&clear[1..]));
+        assert!(!up.iter().any(|a| a == "--reset"));
+        opts.exit_node = "100.64.0.5".into();
+        let set = build_set_exit_node_args(&opts.exit_node, true).unwrap();
+        assert_eq!(set[2], "--exit-node-allow-lan-access=true");
+        assert!(build_up_args(&opts).unwrap().ends_with(&set[1..]));
+        let isolated = build_set_exit_node_args(&opts.exit_node, false).unwrap();
+        assert_eq!(isolated[2], "--exit-node-allow-lan-access=false");
     }
 
     #[test]
