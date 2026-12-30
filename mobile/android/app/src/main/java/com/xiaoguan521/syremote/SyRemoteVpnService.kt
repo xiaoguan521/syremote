@@ -332,7 +332,7 @@ class SyRemoteVpnService : VpnService(), PlatformCallback {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_syremote)
             .setContentTitle("SyRemote")
             .setContentText(text)
             .setOngoing(true)
