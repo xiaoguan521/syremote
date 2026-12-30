@@ -41,6 +41,25 @@ write(icons + '/128x128.png', render(128));
 write(icons + '/32x32.png', render(32, small));
 write('build/icon.png', render(512));
 
+// macOS uses a separate ICNS file. Keep a transparent margin around the tile
+// for Finder and the Dock. Store both standard and Retina PNG representations.
+const macFrames = [
+  ['icp4', 16], ['icp5', 32], ['ic07', 128], ['ic08', 256], ['ic09', 512],
+  ['ic11', 32], ['ic12', 64], ['ic13', 256], ['ic14', 512], ['ic10', 1024],
+];
+function icnsChunk(type, data) {
+  const header = Buffer.alloc(8);
+  header.write(type, 0, 4, 'ascii');
+  header.writeUInt32BE(data.length + 8, 4);
+  return Buffer.concat([header, data]);
+}
+const macImages = macFrames.map(([type, size]) => {
+  const source = size <= 32 ? small : svg;
+  const view = size <= 32 ? '-9 -9 146 146' : '-15 -15 158 158';
+  return icnsChunk(type, render(size, source.replace('viewBox="0 0 128 128"', 'viewBox="' + view + '"')));
+});
+write(icons + '/icon.icns', icnsChunk('icns', Buffer.concat(macImages)));
+
 // Android masks the 108dp canvas itself. Keep the mark in the 66dp safe zone.
 const foreground = svg.replace('<g id="tile">', '<g id="tile" display="none">')
   .replace('matrix(1 0 -.1 1 6.4 0)', 'translate(64 64) scale(.70) translate(-64 -64) matrix(1 0 -.1 1 6.4 0)');
