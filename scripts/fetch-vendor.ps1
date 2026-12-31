@@ -2,7 +2,7 @@
 #
 # Pinned versions, URLs and SHA-256 hashes:
 # - Tailscale: 1.106.6 (x64) from official pkgs.tailscale.com
-# - TailRemote: v2.5.1-syremote.2 (x64) from our fork release channel
+# - TailRemote: v2.6.0-syremote.1 (x64) from our fork release channel
 #
 # Vendor binaries are ignored by git and bundled into the installer.
 
@@ -12,9 +12,9 @@ $TailscaleVersion = '1.106.6'
 $TailscaleUrl     = "https://pkgs.tailscale.com/stable/tailscale-setup-$TailscaleVersion-amd64.msi"
 $TailscaleSha256  = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b'
 
-$TailRemoteVersion = '2.5.1-syremote.2'
+$TailRemoteVersion = '2.6.0-syremote.1'
 $TailRemoteUrl     = "https://github.com/xiaoguan521/tailremote/releases/download/v$TailRemoteVersion/TailRemote-windows-x64.zip"
-$TailRemoteSha256  = '408b7dabaadbfc5f5b328c3a3d43f9b49f76a803152d23f9348e544e95f431f7'
+$TailRemoteSha256  = '45b45dac927196f083a256eb6310d1c1f3f178e794a82bdaec51656902e6317a'
 
 $root = Split-Path -Parent $PSScriptRoot
 $vendorDir = Join-Path $root 'vendor'
